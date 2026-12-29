@@ -1500,7 +1500,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         <div className="glass-panel rounded-[20px] p-3.5">
           <div className="mb-2 flex items-center justify-between">
             <p className="text-[12px] font-semibold uppercase tracking-wider text-sky-300">
-              Recent chats {userId ? '' : '· Browser only'}
+              Recent chats
             </p>
             <button
               type="button"
