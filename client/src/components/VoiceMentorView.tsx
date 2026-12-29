@@ -10,6 +10,10 @@ import {
   VolumeX,
   Sparkles,
   SlidersHorizontal,
+  History,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { CameraPanel } from './CameraPanel';
 import {
@@ -27,6 +31,54 @@ import {
   loadChatHistory,
   saveChatHistory,
 } from '../lib/settings';
+
+interface RecentChatSummary {
+  id: string;
+  title: string;
+  messageCount: number;
+  updatedAt: string;
+}
+
+interface StoredGuestChat extends RecentChatSummary {
+  messages: ChatMessage[];
+}
+
+function getGuestChatsKey(userId?: string | null): string {
+  return `ascend_recent_chats:${userId ?? 'guest'}`;
+}
+
+function makeChatId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function deriveLocalTitle(msgs: ChatMessage[]): string {
+  const firstUser = msgs.find((m) => m.role === 'user' && m.content.trim());
+  if (!firstUser) return 'New chat';
+  const clean = firstUser.content.replace(/\s+/g, ' ').trim();
+  return clean.length > 52 ? `${clean.slice(0, 49)}…` : clean;
+}
+
+function loadGuestChats(): StoredGuestChat[] {
+  try {
+    const raw = window.localStorage.getItem(getGuestChatsKey(null));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as StoredGuestChat[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestChats(chats: StoredGuestChat[]): void {
+  try {
+    window.localStorage.setItem(getGuestChatsKey(null), JSON.stringify(chats.slice(0, 40)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface VoiceMentorViewProps {
   userId?: string | null;
@@ -120,16 +172,63 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     ];
   });
 
-  // Persist saved chat history per user ID (or guest)
+  const [activeChatId, setActiveChatId] = useState<string>(() => makeChatId());
+  const [recentChats, setRecentChats] = useState<RecentChatSummary[]>(() => {
+    if (userId) return [];
+    return loadGuestChats().map(({ id, title, messageCount, updatedAt }) => ({
+      id,
+      title,
+      messageCount,
+      updatedAt,
+    }));
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
+  const skipNextSaveRef = useRef(false);
+
+  // Persist active chat messages per user ID (or guest)
   useEffect(() => {
     saveChatHistory(messages, userId);
   }, [messages, userId]);
+
+  // Load recent chats list from PostgreSQL (signed-in) or localStorage (guest)
+  useEffect(() => {
+    if (!userId) {
+      setRecentChats(
+        loadGuestChats()
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+          .map(({ id, title, messageCount, updatedAt }) => ({
+            id,
+            title,
+            messageCount,
+            updatedAt,
+          }))
+      );
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/chats')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { chats?: RecentChatSummary[] } | null) => {
+        if (!cancelled && data?.chats) {
+          setRecentChats(data.chats);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   // Clear saved chat history when triggered from Settings -> Data & privacy
   const prevResetTokenRef = useRef(chatResetToken);
   useEffect(() => {
     if (chatResetToken !== prevResetTokenRef.current) {
       prevResetTokenRef.current = chatResetToken;
+      skipNextSaveRef.current = true;
+      setActiveChatId(makeChatId());
+      setRecentChats([]);
       setMessages([welcomeMessage()]);
     }
   }, [chatResetToken, welcomeMessage]);
@@ -143,6 +242,160 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const [voiceMode, setVoiceMode] = useState<'sarvam' | 'browser'>('browser');
   const [llmLabel, setLlmLabel] = useState('Gemini');
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+
+  // Auto-save active conversation (text only, never audio or photos) once a user message exists
+  useEffect(() => {
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const hasUserMsg = messages.some((m) => m.role === 'user' && m.content.trim().length > 0);
+    if (!hasUserMsg || sphereState === 'thinking') return;
+
+    const timer = window.setTimeout(() => {
+      const cleanMessages = messages
+        .filter((m) => m.content.trim().length > 0)
+        .map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          language: m.language,
+          timestamp: m.timestamp,
+        }));
+      if (cleanMessages.length === 0) return;
+
+      const title = deriveLocalTitle(cleanMessages);
+      const updatedAt = new Date().toISOString();
+
+      if (!userId) {
+        const existing = loadGuestChats().filter((c) => c.id !== activeChatId);
+        const next: StoredGuestChat[] = [
+          {
+            id: activeChatId,
+            title,
+            messageCount: cleanMessages.length,
+            updatedAt,
+            messages: cleanMessages,
+          },
+          ...existing,
+        ];
+        saveGuestChats(next);
+        setRecentChats(
+          next.map(({ id, title: t, messageCount, updatedAt: u }) => ({
+            id,
+            title: t,
+            messageCount,
+            updatedAt: u,
+          }))
+        );
+        return;
+      }
+
+      fetch(`/api/chats/${encodeURIComponent(activeChatId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: cleanMessages }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { chat?: RecentChatSummary } | null) => {
+          if (!data?.chat) return;
+          setRecentChats((prev) => [
+            data.chat!,
+            ...prev.filter((c) => c.id !== data.chat!.id),
+          ]);
+        })
+        .catch(() => {});
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [activeChatId, messages, sphereState, userId]);
+
+  const handleNewChat = () => {
+    skipNextSaveRef.current = true;
+    setActiveChatId(makeChatId());
+    setMessages([welcomeMessage()]);
+    setHistoryOpen(false);
+  };
+
+  const handleOpenChat = async (chatId: string) => {
+    if (chatId === activeChatId) {
+      setHistoryOpen(false);
+      return;
+    }
+    if (!userId) {
+      const found = loadGuestChats().find((c) => c.id === chatId);
+      if (!found) return;
+      skipNextSaveRef.current = true;
+      setActiveChatId(found.id);
+      setMessages(found.messages);
+      setHistoryOpen(false);
+      return;
+    }
+
+    setLoadingChatId(chatId);
+    try {
+      const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        chat?: {
+          id: string;
+          messages: Array<{
+            id: string;
+            role: 'user' | 'assistant';
+            content: string;
+            language?: SupportedLanguage;
+            createdAt: string;
+          }>;
+        };
+      };
+      if (!data.chat) return;
+      skipNextSaveRef.current = true;
+      setActiveChatId(data.chat.id);
+      setMessages(
+        data.chat.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          language: m.language,
+          timestamp: Date.parse(m.createdAt) || Date.now(),
+        }))
+      );
+      setHistoryOpen(false);
+    } finally {
+      setLoadingChatId(null);
+    }
+  };
+
+  const handleDeleteChat = async (chatId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!userId) {
+      const next = loadGuestChats().filter((c) => c.id !== chatId);
+      saveGuestChats(next);
+      setRecentChats(
+        next.map(({ id, title, messageCount, updatedAt }) => ({
+          id,
+          title,
+          messageCount,
+          updatedAt,
+        }))
+      );
+      if (chatId === activeChatId) {
+        skipNextSaveRef.current = true;
+        setActiveChatId(makeChatId());
+        setMessages([welcomeMessage()]);
+      }
+      return;
+    }
+
+    const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+    if (!res.ok) return;
+    setRecentChats((prev) => prev.filter((c) => c.id !== chatId));
+    if (chatId === activeChatId) {
+      skipNextSaveRef.current = true;
+      setActiveChatId(makeChatId());
+      setMessages([welcomeMessage()]);
+    }
+  };
   const [selectedVoice, setSelectedVoice] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem(getTtsSpeakerKey(userId));
@@ -1209,6 +1462,94 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         </div>
         <CameraPanel captureRef={captureRef} />
       </div>
+
+      {/* Recent chats bar (mobile toggle + New chat) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setHistoryOpen((prev) => !prev)}
+          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] text-[#dce0f5]"
+        >
+          <History className="h-3.5 w-3.5 text-sky-300" />
+          <span>Recent chats ({recentChats.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] text-white"
+        >
+          <Plus className="h-3.5 w-3.5 text-violet-300" />
+          <span>New chat</span>
+        </button>
+      </div>
+
+      {historyOpen && (
+        <div className="glass-panel rounded-[20px] p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-[12px] font-semibold uppercase tracking-wider text-sky-300">
+              Recent chats {userId ? '' : '· Browser only'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              aria-label="Close recent chats"
+              className="rounded-lg p-1 text-ascend-muted hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {recentChats.length === 0 ? (
+            <p className="py-3 text-center text-[12.5px] text-ascend-muted">
+              No saved chats yet. Ask a question to start one.
+            </p>
+          ) : (
+            <div className="max-h-[220px] space-y-1.5 overflow-y-auto pr-1">
+              {recentChats.map((chat) => {
+                const isActive = chat.id === activeChatId;
+                return (
+                  <div
+                    key={chat.id}
+                    onClick={() => void handleOpenChat(chat.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleOpenChat(chat.id);
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition ${
+                      isActive
+                        ? 'nav-item-active text-white'
+                        : 'border border-transparent bg-white/[0.03] text-[#dce0f5] hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium">
+                        {loadingChatId === chat.id ? 'Loading…' : chat.title}
+                      </p>
+                      <p className="text-[11px] text-ascend-dim">
+                        {chat.messageCount} messages
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => void handleDeleteChat(chat.id, e)}
+                      aria-label={`Delete chat ${chat.title}`}
+                      title="Delete chat"
+                      className="rounded-lg p-1.5 text-ascend-muted opacity-80 transition hover:bg-rose-500/20 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Transcript / text chat fallback */}
       <div className="glass-panel flex min-h-[200px] flex-1 flex-col overflow-hidden rounded-[24px]">

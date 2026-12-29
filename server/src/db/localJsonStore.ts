@@ -2,6 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ChatConversationRecord,
+  ChatConversationSummary,
   DataStore,
   ExamAttemptRecord,
   InterviewReportRecord,
@@ -23,6 +25,7 @@ interface StoreSnapshot {
   interviewReports: InterviewReportRecord[];
   interviewSessions: InterviewSessionRecord[];
   examAttempts: ExamAttemptRecord[];
+  conversations: ChatConversationRecord[];
 }
 
 export class LocalJsonStore implements DataStore {
@@ -41,6 +44,7 @@ export class LocalJsonStore implements DataStore {
         interviewReports: parsed.interviewReports ?? [],
         interviewSessions: parsed.interviewSessions ?? [],
         examAttempts: parsed.examAttempts ?? [],
+        conversations: parsed.conversations ?? [],
       };
     } catch {
       this.cache = {
@@ -50,6 +54,7 @@ export class LocalJsonStore implements DataStore {
         interviewReports: [],
         interviewSessions: [],
         examAttempts: [],
+        conversations: [],
       };
     }
     return this.cache;
@@ -234,5 +239,58 @@ export class LocalJsonStore implements DataStore {
     return db.examAttempts
       .filter((a) => a.userId === userId)
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }
+
+  async listConversations(userId: string): Promise<ChatConversationSummary[]> {
+    const db = await this.load();
+    return db.conversations
+      .filter((c) => c.userId === userId)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      .map((c) => ({
+        id: c.id,
+        userId: c.userId,
+        title: c.title,
+        messageCount: c.messages.length,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+      }));
+  }
+
+  async getConversation(userId: string, id: string): Promise<ChatConversationRecord | null> {
+    const db = await this.load();
+    return db.conversations.find((c) => c.userId === userId && c.id === id) ?? null;
+  }
+
+  async saveConversation(convo: ChatConversationRecord): Promise<ChatConversationRecord> {
+    const db = await this.load();
+    const existingIdx = db.conversations.findIndex((c) => c.id === convo.id);
+    if (existingIdx >= 0) {
+      if (db.conversations[existingIdx].userId !== convo.userId) {
+        throw new Error('Forbidden conversation access');
+      }
+      db.conversations[existingIdx] = convo;
+    } else {
+      db.conversations.unshift(convo);
+    }
+    await this.persist();
+    return convo;
+  }
+
+  async deleteConversation(userId: string, id: string): Promise<boolean> {
+    const db = await this.load();
+    const before = db.conversations.length;
+    db.conversations = db.conversations.filter((c) => !(c.userId === userId && c.id === id));
+    if (db.conversations.length === before) return false;
+    await this.persist();
+    return true;
+  }
+
+  async clearConversations(userId: string): Promise<number> {
+    const db = await this.load();
+    const before = db.conversations.length;
+    db.conversations = db.conversations.filter((c) => c.userId !== userId);
+    const removed = before - db.conversations.length;
+    await this.persist();
+    return removed;
   }
 }

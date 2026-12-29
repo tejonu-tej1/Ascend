@@ -3,6 +3,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import {
+  ChatConversationRecord,
+  ChatConversationSummary,
   DataStore,
   ExamAttemptRecord,
   InterviewReportRecord,
@@ -338,5 +340,126 @@ export class PostgresStore implements DataStore {
       weakTopics: Array.isArray(r.weakTopics) ? r.weakTopics : [],
       createdAt: new Date(r.createdAt).toISOString(),
     }));
+  }
+
+  async listConversations(userId: string): Promise<ChatConversationSummary[]> {
+    const res = await this.pool.query(
+      `SELECT c.id,
+              c.user_id AS "userId",
+              c.title,
+              COUNT(m.id)::int AS "messageCount",
+              c.created_at AS "createdAt",
+              c.updated_at AS "updatedAt"
+       FROM chat_conversations c
+       LEFT JOIN chat_messages m ON m.conversation_id = c.id
+       WHERE c.user_id = $1
+       GROUP BY c.id
+       ORDER BY c.updated_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      ...r,
+      messageCount: Number(r.messageCount) || 0,
+      createdAt: new Date(r.createdAt).toISOString(),
+      updatedAt: new Date(r.updatedAt).toISOString(),
+    }));
+  }
+
+  async getConversation(userId: string, id: string): Promise<ChatConversationRecord | null> {
+    const cRes = await this.pool.query(
+      `SELECT id, user_id AS "userId", title, created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM chat_conversations
+       WHERE user_id = $1 AND id = $2
+       LIMIT 1`,
+      [userId, id]
+    );
+    const convo = cRes.rows[0];
+    if (!convo) return null;
+
+    const mRes = await this.pool.query(
+      `SELECT id, role, content, language, created_at AS "createdAt"
+       FROM chat_messages
+       WHERE conversation_id = $1 AND user_id = $2
+       ORDER BY position ASC, created_at ASC`,
+      [id, userId]
+    );
+
+    return {
+      id: convo.id,
+      userId: convo.userId,
+      title: convo.title,
+      messages: mRes.rows.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        language: m.language ?? undefined,
+        createdAt: new Date(m.createdAt).toISOString(),
+      })),
+      createdAt: new Date(convo.createdAt).toISOString(),
+      updatedAt: new Date(convo.updatedAt).toISOString(),
+    };
+  }
+
+  async saveConversation(convo: ChatConversationRecord): Promise<ChatConversationRecord> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO chat_conversations (id, user_id, title, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (id) DO UPDATE SET
+           title = EXCLUDED.title,
+           updated_at = EXCLUDED.updated_at
+         WHERE chat_conversations.user_id = EXCLUDED.user_id`,
+        [convo.id, convo.userId, convo.title, convo.createdAt, convo.updatedAt]
+      );
+
+      // Verify ownership before touching messages
+      const ownerCheck = await client.query(
+        `SELECT user_id FROM chat_conversations WHERE id = $1 LIMIT 1`,
+        [convo.id]
+      );
+      if (ownerCheck.rows[0]?.user_id !== convo.userId) {
+        throw new Error('Forbidden conversation access');
+      }
+
+      await client.query(
+        `DELETE FROM chat_messages WHERE conversation_id = $1 AND user_id = $2`,
+        [convo.id, convo.userId]
+      );
+
+      for (let i = 0; i < convo.messages.length; i += 1) {
+        const m = convo.messages[i];
+        await client.query(
+          `INSERT INTO chat_messages (id, conversation_id, user_id, role, content, language, position, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [m.id, convo.id, convo.userId, m.role, m.content, m.language ?? null, i, m.createdAt]
+        );
+      }
+
+      await client.query('COMMIT');
+      return convo;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteConversation(userId: string, id: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `DELETE FROM chat_conversations WHERE user_id = $1 AND id = $2`,
+      [userId, id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async clearConversations(userId: string): Promise<number> {
+    const res = await this.pool.query(
+      `DELETE FROM chat_conversations WHERE user_id = $1`,
+      [userId]
+    );
+    return res.rowCount ?? 0;
   }
 }

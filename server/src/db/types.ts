@@ -91,6 +91,32 @@ export interface InterviewSessionRecord {
   updatedAt: string;
 }
 
+export interface ChatMessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language?: string;
+  createdAt: string;
+}
+
+export interface ChatConversationSummary {
+  id: string;
+  userId: string;
+  title: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatConversationRecord {
+  id: string;
+  userId: string;
+  title: string;
+  messages: ChatMessageRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DataStore {
   readonly mode: 'postgres' | 'local-json-dev';
   findUserByEmail(email: string): Promise<UserRecord | null>;
@@ -116,4 +142,9 @@ export interface DataStore {
   deleteInterviewSession(id: string): Promise<boolean>;
   saveExamAttempt(attempt: ExamAttemptRecord): Promise<ExamAttemptRecord>;
   listExamAttempts(userId: string): Promise<ExamAttemptRecord[]>;
+  listConversations(userId: string): Promise<ChatConversationSummary[]>;
+  getConversation(userId: string, id: string): Promise<ChatConversationRecord | null>;
+  saveConversation(convo: ChatConversationRecord): Promise<ChatConversationRecord>;
+  deleteConversation(userId: string, id: string): Promise<boolean>;
+  clearConversations(userId: string): Promise<number>;
 }

@@ -96,8 +96,14 @@ export const App: React.FC = () => {
   const handleClearChatHistory = useCallback(() => {
     try {
       window.localStorage.removeItem(getChatStorageKey(activeUserId));
+      window.localStorage.removeItem(`ascend_recent_chats:${activeUserId ?? 'guest'}`);
     } catch {
       // ignore storage errors
+    }
+    if (activeUserId) {
+      void fetch('/api/chats', { method: 'DELETE' }).catch(() => {
+        // Best-effort clear; UI resets immediately
+      });
     }
     setChatResetToken((n) => n + 1);
   }, [activeUserId]);
