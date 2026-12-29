@@ -15,6 +15,12 @@ const level = (n: number, total: number) =>
 
 type GeminiPart = { text: string } | { inlineData: { mimeType: string; data: string } };
 
+const MAX_GEMINI_ATTEMPTS = 3;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function geminiJson<T>(prompt: string, extra: GeminiPart[] = []): Promise<T> {
   const apiKey = (process.env.GEMINI_API_KEY || process.env.Gemini_API || '').trim();
   const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
@@ -23,24 +29,46 @@ async function geminiJson<T>(prompt: string, extra: GeminiPart[] = []): Promise<
   }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }, ...extra] }],
-      generationConfig: { responseMimeType: 'application/json' },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini ${res.status}`);
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned an empty response');
-  return JSON.parse(text) as T;
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= MAX_GEMINI_ATTEMPTS; attempt += 1) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }, ...extra] }],
+        generationConfig: { responseMimeType: 'application/json' },
+      }),
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error('Gemini returned an empty response');
+      return JSON.parse(text) as T;
+    }
+
+    lastError = new Error(`Gemini ${res.status}`);
+    const retryable = res.status === 429 || res.status === 503;
+    if (!retryable || attempt === MAX_GEMINI_ATTEMPTS) {
+      throw lastError;
+    }
+
+    const retryAfterHeader = Number(res.headers.get('retry-after'));
+    const delayMs =
+      Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+        ? Math.min(retryAfterHeader * 1000, 4000)
+        : 600 * attempt + Math.floor(Math.random() * 250);
+    console.warn(`[geminiJson] HTTP ${res.status} on attempt ${attempt}, retrying in ${delayMs}ms`);
+    await sleep(delayMs);
+  }
+
+  throw lastError || new Error('Gemini request failed');
 }
 
 function buildReportFromSession(
@@ -102,7 +130,7 @@ function buildReportFromSession(
 router.post(
   '/transcribe',
   express.raw({ type: ['audio/*', 'video/*', 'application/octet-stream'], limit: '4mb' }),
-  async (req, res) => {
+  async (req: AuthedRequest, res) => {
     try {
       const audioBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (audioBuffer.length < 100) {
@@ -112,9 +140,14 @@ router.post(
       }
 
       const interviewId = String(req.headers['x-interview-id'] || req.query.id || '').trim();
-      const session = interviewId
+      const loadedSession = interviewId
         ? await getDataStore().getInterviewSession(interviewId)
         : null;
+      if (loadedSession?.userId && loadedSession.userId !== req.userId) {
+        res.status(403).json({ error: 'You do not have access to this interview session.' });
+        return;
+      }
+      const session = loadedSession;
       const contextLines: string[] = [];
       if (session?.role) {
         contextLines.push(`Job role (for technical term recognition only): ${JSON.stringify(session.role)}`);
@@ -192,6 +225,10 @@ router.post('/answer', async (req: AuthedRequest, res) => {
   const s = await store.getInterviewSession(id);
   if (!s) {
     res.status(404).json({ error: 'Interview not found' });
+    return;
+  }
+  if (s.userId && s.userId !== req.userId) {
+    res.status(403).json({ error: 'You do not have access to this interview session.' });
     return;
   }
 

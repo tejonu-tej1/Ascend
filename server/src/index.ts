@@ -38,6 +38,11 @@ import {
   signSessionToken,
   verifyPassword,
 } from './auth/security.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
+
+const aiRateLimit = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'ai' });
+const voiceRateLimit = createRateLimiter({ windowMs: 60_000, max: 40, keyPrefix: 'voice' });
+const interviewRateLimit = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'interview' });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load root .env first, then server/.env if present
@@ -359,6 +364,7 @@ app.delete('/api/memories', requireAuth, async (req: AuthedRequest, res) => {
 // ============================================================================
 app.post(
   '/api/voice/stt',
+  voiceRateLimit,
   express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '4mb' }),
   async (req, res) => {
     const sarvam = getSarvamConfig();
@@ -390,7 +396,7 @@ app.post(
   }
 );
 
-app.post('/api/voice/tts', async (req, res) => {
+app.post('/api/voice/tts', voiceRateLimit, async (req, res) => {
   const sarvam = getSarvamConfig();
   if (!sarvam.configured) {
     res.status(503).json({
@@ -437,7 +443,7 @@ app.post('/api/voice/tts', async (req, res) => {
 // ============================================================================
 // Memory-aware Mentor Chat (SSE streaming)
 // ============================================================================
-app.post('/api/chat', async (req: AuthedRequest, res) => {
+app.post('/api/chat', aiRateLimit, async (req: AuthedRequest, res) => {
   const { messages, language = 'en', image } = req.body as {
     image?: string;
     messages?: LLMMessage[];
@@ -535,8 +541,8 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
 // ============================================================================
 // Mock Interview & Rubric Report routes (Stage 4)
 // ============================================================================
-app.use('/api/interview', interviewRoutes);
-app.post('/api/interview/question', async (req, res) => {
+app.use('/api/interview', interviewRateLimit, interviewRoutes);
+app.post('/api/interview/question', interviewRateLimit, async (req, res) => {
   const provider = getLLMProvider();
   if (!provider.isConfigured()) {
     res.status(503).json({
@@ -585,7 +591,7 @@ app.post('/api/interview/question', async (req, res) => {
   }
 });
 
-app.post('/api/interview/report', async (req: AuthedRequest, res) => {
+app.post('/api/interview/report', interviewRateLimit, async (req: AuthedRequest, res) => {
   const provider = getLLMProvider();
   if (!provider.isConfigured()) {
     res.status(503).json({
