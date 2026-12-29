@@ -1,0 +1,264 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import {
+  DataStore,
+  ExamAttemptRecord,
+  InterviewReportRecord,
+  MemoryCategory,
+  MemoryRecord,
+  StudentProfileRecord,
+  UserRecord,
+} from './types.js';
+
+const { Pool } = pg;
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export class PostgresStore implements DataStore {
+  readonly mode = 'postgres' as const;
+  private pool: pg.Pool;
+
+  constructor(connectionString: string) {
+    this.pool = new Pool({ connectionString, connectionTimeoutMillis: 2500 });
+  }
+
+  async init(): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      const schemaSql = await fs.readFile(path.join(__dirname, 'schema.sql'), 'utf8');
+      await client.query(schemaSql);
+    } finally {
+      client.release();
+    }
+  }
+
+  async findUserByEmail(email: string): Promise<UserRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id, name, email, password_hash AS "passwordHash", created_at AS "createdAt"
+       FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1`,
+      [email.trim()]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return { ...row, createdAt: new Date(row.createdAt).toISOString() };
+  }
+
+  async findUserById(id: string): Promise<UserRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id, name, email, password_hash AS "passwordHash", created_at AS "createdAt"
+       FROM users WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return { ...row, createdAt: new Date(row.createdAt).toISOString() };
+  }
+
+  async createUser(user: UserRecord): Promise<UserRecord> {
+    await this.pool.query(
+      `INSERT INTO users (id, name, email, password_hash, created_at)
+       VALUES ($1, $2, LOWER($3), $4, $5)`,
+      [user.id, user.name, user.email, user.passwordHash, user.createdAt]
+    );
+    return user;
+  }
+
+  async getProfile(userId: string): Promise<StudentProfileRecord> {
+    const res = await this.pool.query(
+      `SELECT user_id AS "userId", course, year, interests, skills, goal,
+              onboarding_complete AS "onboardingComplete", updated_at AS "updatedAt"
+       FROM student_profiles WHERE user_id = $1 LIMIT 1`,
+      [userId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return {
+        userId,
+        course: '',
+        year: '',
+        interests: [],
+        skills: [],
+        goal: '',
+        onboardingComplete: false,
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return {
+      ...row,
+      interests: Array.isArray(row.interests) ? row.interests : [],
+      skills: Array.isArray(row.skills) ? row.skills : [],
+      updatedAt: new Date(row.updatedAt).toISOString(),
+    };
+  }
+
+  async saveProfile(profile: StudentProfileRecord): Promise<StudentProfileRecord> {
+    await this.pool.query(
+      `INSERT INTO student_profiles (user_id, course, year, interests, skills, goal, onboarding_complete, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, $8)
+       ON CONFLICT (user_id) DO UPDATE SET
+         course = EXCLUDED.course,
+         year = EXCLUDED.year,
+         interests = EXCLUDED.interests,
+         skills = EXCLUDED.skills,
+         goal = EXCLUDED.goal,
+         onboarding_complete = EXCLUDED.onboarding_complete,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        profile.userId,
+        profile.course,
+        profile.year,
+        JSON.stringify(profile.interests),
+        JSON.stringify(profile.skills),
+        profile.goal,
+        profile.onboardingComplete,
+        profile.updatedAt,
+      ]
+    );
+    return profile;
+  }
+
+  async listMemories(userId: string): Promise<MemoryRecord[]> {
+    const res = await this.pool.query(
+      `SELECT id, user_id AS "userId", category, content, source,
+              created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM memories WHERE user_id = $1 ORDER BY updated_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      ...r,
+      createdAt: new Date(r.createdAt).toISOString(),
+      updatedAt: new Date(r.updatedAt).toISOString(),
+    }));
+  }
+
+  async createMemory(memory: MemoryRecord): Promise<MemoryRecord> {
+    await this.pool.query(
+      `INSERT INTO memories (id, user_id, category, content, source, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        memory.id,
+        memory.userId,
+        memory.category,
+        memory.content,
+        memory.source,
+        memory.createdAt,
+        memory.updatedAt,
+      ]
+    );
+    return memory;
+  }
+
+  async updateMemory(
+    userId: string,
+    id: string,
+    updates: { category?: MemoryCategory; content?: string }
+  ): Promise<MemoryRecord | null> {
+    const now = new Date().toISOString();
+    const res = await this.pool.query(
+      `UPDATE memories
+       SET category = COALESCE($3, category),
+           content = COALESCE($4, content),
+           updated_at = $5
+       WHERE user_id = $1 AND id = $2
+       RETURNING id, user_id AS "userId", category, content, source,
+                 created_at AS "createdAt", updated_at AS "updatedAt"`,
+      [userId, id, updates.category ?? null, updates.content ?? null, now]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      createdAt: new Date(row.createdAt).toISOString(),
+      updatedAt: new Date(row.updatedAt).toISOString(),
+    };
+  }
+
+  async deleteMemory(userId: string, id: string): Promise<boolean> {
+    const res = await this.pool.query(`DELETE FROM memories WHERE user_id = $1 AND id = $2`, [
+      userId,
+      id,
+    ]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async clearMemories(userId: string): Promise<number> {
+    const res = await this.pool.query(`DELETE FROM memories WHERE user_id = $1`, [userId]);
+    return res.rowCount ?? 0;
+  }
+
+  async saveInterviewReport(report: InterviewReportRecord): Promise<InterviewReportRecord> {
+    await this.pool.query(
+      `INSERT INTO interview_reports
+         (id, user_id, course, target_role, overall_score, summary, criteria, practise_next, transcript, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10)`,
+      [
+        report.id,
+        report.userId,
+        report.course,
+        report.targetRole,
+        report.overallScore,
+        report.summary,
+        JSON.stringify(report.criteria),
+        JSON.stringify(report.practiseNext),
+        JSON.stringify(report.transcript),
+        report.createdAt,
+      ]
+    );
+    return report;
+  }
+
+  async listInterviewReports(userId: string): Promise<InterviewReportRecord[]> {
+    const res = await this.pool.query(
+      `SELECT id, user_id AS "userId", course, target_role AS "targetRole",
+              overall_score AS "overallScore", summary, criteria,
+              practise_next AS "practiseNext", transcript, created_at AS "createdAt"
+       FROM interview_reports WHERE user_id = $1 ORDER BY created_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      ...r,
+      criteria: Array.isArray(r.criteria) ? r.criteria : [],
+      practiseNext: Array.isArray(r.practiseNext) ? r.practiseNext : [],
+      transcript: Array.isArray(r.transcript) ? r.transcript : [],
+      createdAt: new Date(r.createdAt).toISOString(),
+    }));
+  }
+
+  async saveExamAttempt(attempt: ExamAttemptRecord): Promise<ExamAttemptRecord> {
+    await this.pool.query(
+      `INSERT INTO exam_attempts
+         (id, user_id, skill_id, level, score_percent, passed, weak_topics, xp_awarded, open_answer_score, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
+      [
+        attempt.id,
+        attempt.userId,
+        attempt.skillId,
+        attempt.level,
+        attempt.scorePercent,
+        attempt.passed,
+        JSON.stringify(attempt.weakTopics),
+        attempt.xpAwarded,
+        attempt.openAnswerScore ?? null,
+        attempt.createdAt,
+      ]
+    );
+    return attempt;
+  }
+
+  async listExamAttempts(userId: string): Promise<ExamAttemptRecord[]> {
+    const res = await this.pool.query(
+      `SELECT id, user_id AS "userId", skill_id AS "skillId", level,
+              score_percent AS "scorePercent", passed,
+              weak_topics AS "weakTopics", xp_awarded AS "xpAwarded",
+              open_answer_score AS "openAnswerScore", created_at AS "createdAt"
+       FROM exam_attempts WHERE user_id = $1 ORDER BY created_at DESC`,
+      [userId]
+    );
+    return res.rows.map((r) => ({
+      ...r,
+      weakTopics: Array.isArray(r.weakTopics) ? r.weakTopics : [],
+      createdAt: new Date(r.createdAt).toISOString(),
+    }));
+  }
+}
