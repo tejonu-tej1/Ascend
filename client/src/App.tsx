@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { AuthUser, NavRoute, SphereState, SupportedLanguage } from './types';
+import {
+  applyAppearance,
+  AscendSettings,
+  CHAT_STORAGE_KEY,
+  DEFAULT_SETTINGS,
+  loadSettings,
+  saveSettings,
+  SETTINGS_STORAGE_KEY,
+  TTS_PACE_KEY,
+  TTS_SPEAKER_KEY,
+} from './lib/settings';
 import { StarfieldBackground } from './components/StarfieldBackground';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
@@ -18,13 +29,77 @@ import { AscendLogo } from './components/AscendLogo';
 export const App: React.FC = () => {
   const [activeRoute, setActiveRoute] = useState<NavRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [language, setLanguage] = useState<SupportedLanguage>('en');
+  const [settings, setSettings] = useState<AscendSettings>(() => loadSettings());
+  const [language, setLanguage] = useState<SupportedLanguage>(() => loadSettings().language);
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [autoStartVoice, setAutoStartVoice] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardRefresh, setDashboardRefresh] = useState(0);
+  const [chatResetToken, setChatResetToken] = useState(0);
+
+  // Apply appearance immediately & react to system theme changes
+  useEffect(() => {
+    applyAppearance(settings.appearance);
+    saveSettings(settings);
+    if (settings.appearance.theme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const handler = () => applyAppearance(settings.appearance);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [settings]);
+
+  const handleUpdateSettings = useCallback(
+    (patch: {
+      profile?: Partial<AscendSettings['profile']>;
+      appearance?: Partial<AscendSettings['appearance']>;
+      language?: AscendSettings['language'];
+      voice?: Partial<AscendSettings['voice']>;
+      interview?: Partial<AscendSettings['interview']>;
+    }) => {
+      setSettings((prev) => ({
+        profile: { ...prev.profile, ...patch.profile },
+        appearance: { ...prev.appearance, ...patch.appearance },
+        language: patch.language ?? prev.language,
+        voice: { ...prev.voice, ...patch.voice },
+        interview: { ...prev.interview, ...patch.interview },
+      }));
+      if (patch.language) {
+        setLanguage(patch.language);
+      }
+    },
+    []
+  );
+
+  const handleLanguageChange = useCallback((nextLang: SupportedLanguage) => {
+    setLanguage(nextLang);
+    if (nextLang === 'en' || nextLang === 'te') {
+      setSettings((prev) => ({ ...prev, language: nextLang }));
+    }
+  }, []);
+
+  const handleClearChatHistory = useCallback(() => {
+    try {
+      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setChatResetToken((n) => n + 1);
+  }, []);
+
+  const handleResetSettings = useCallback(() => {
+    try {
+      window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      window.localStorage.removeItem(TTS_PACE_KEY);
+      window.localStorage.removeItem(TTS_SPEAKER_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setSettings(DEFAULT_SETTINGS);
+    setLanguage(DEFAULT_SETTINGS.language);
+    applyAppearance(DEFAULT_SETTINGS.appearance);
+  }, []);
 
   // Hydrate current session on load
   useEffect(() => {
@@ -59,7 +134,7 @@ export const App: React.FC = () => {
         return (
           <HomeView
             language={language}
-            onLanguageChange={setLanguage}
+            onLanguageChange={handleLanguageChange}
             onNavigate={setActiveRoute}
             onStartPrompt={handleStartPrompt}
             sphereState={sphereState}
@@ -69,7 +144,12 @@ export const App: React.FC = () => {
         return (
           <VoiceMentorView
             language={language}
-            onLanguageChange={setLanguage}
+            onLanguageChange={handleLanguageChange}
+            voiceEnabled={settings.voice.enabled}
+            voiceVolume={settings.voice.volume}
+            voiceSpeed={settings.voice.speed}
+            onVoiceSpeedChange={(speed) => handleUpdateSettings({ voice: { speed } })}
+            chatResetToken={chatResetToken}
             initialPrompt={pendingPrompt}
             autoStartVoice={autoStartVoice}
             onConsumeInitialPrompt={() => {
@@ -88,12 +168,25 @@ export const App: React.FC = () => {
           />
         );
       case 'settings':
-        return <SettingsView />;
+        return (
+          <SettingsView
+            settings={settings}
+            onUpdate={handleUpdateSettings}
+            onClearChatHistory={handleClearChatHistory}
+            onResetSettings={handleResetSettings}
+          />
+        );
       case 'interview':
         return (
           <MockInterviewView
             user={user}
-            language={language}
+            language={settings.interview.language}
+            defaultRole={settings.interview.defaultRole}
+            defaultTotalQuestions={settings.interview.totalQuestions}
+            voiceEnabledSetting={settings.voice.enabled}
+            voiceVolume={settings.voice.volume}
+            voiceSpeed={settings.voice.speed}
+            liveCaptionsEnabled={settings.interview.liveCaptions}
             onViewReports={() => {
               setDashboardRefresh((n) => n + 1);
               setActiveRoute('reports');
@@ -159,6 +252,8 @@ export const App: React.FC = () => {
             mobileOpen={mobileMenuOpen}
             onCloseMobile={() => setMobileMenuOpen(false)}
             user={user}
+            displayName={settings.profile.displayName}
+            avatarId={settings.profile.avatar}
             onSignInClick={() => setAuthModalOpen(true)}
             onLogout={() => void handleLogout()}
           />

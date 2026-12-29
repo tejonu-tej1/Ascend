@@ -5,6 +5,7 @@ import {
   DataStore,
   ExamAttemptRecord,
   InterviewReportRecord,
+  InterviewSessionRecord,
   MemoryCategory,
   MemoryRecord,
   StudentProfileRecord,
@@ -20,6 +21,7 @@ interface StoreSnapshot {
   profiles: StudentProfileRecord[];
   memories: MemoryRecord[];
   interviewReports: InterviewReportRecord[];
+  interviewSessions: InterviewSessionRecord[];
   examAttempts: ExamAttemptRecord[];
 }
 
@@ -37,6 +39,7 @@ export class LocalJsonStore implements DataStore {
         profiles: parsed.profiles ?? [],
         memories: parsed.memories ?? [],
         interviewReports: parsed.interviewReports ?? [],
+        interviewSessions: parsed.interviewSessions ?? [],
         examAttempts: parsed.examAttempts ?? [],
       };
     } catch {
@@ -45,6 +48,7 @@ export class LocalJsonStore implements DataStore {
         profiles: [],
         memories: [],
         interviewReports: [],
+        interviewSessions: [],
         examAttempts: [],
       };
     }
@@ -167,6 +171,51 @@ export class LocalJsonStore implements DataStore {
     return db.interviewReports
       .filter((r) => r.userId === userId)
       .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }
+
+  async getInterviewSession(id: string): Promise<InterviewSessionRecord | null> {
+    const db = await this.load();
+    return db.interviewSessions.find((s) => s.id === id) ?? null;
+  }
+
+  async saveInterviewSession(session: InterviewSessionRecord): Promise<InterviewSessionRecord> {
+    const db = await this.load();
+    const idx = db.interviewSessions.findIndex((s) => s.id === session.id);
+    if (idx >= 0) {
+      db.interviewSessions[idx] = session;
+    } else {
+      db.interviewSessions.push(session);
+    }
+    await this.persist();
+    return session;
+  }
+
+  async acquireInterviewSessionLock(id: string): Promise<boolean> {
+    const db = await this.load();
+    const session = db.interviewSessions.find((s) => s.id === id);
+    if (!session || session.busy) return false;
+    session.busy = true;
+    session.updatedAt = new Date().toISOString();
+    await this.persist();
+    return true;
+  }
+
+  async releaseInterviewSessionLock(id: string): Promise<void> {
+    const db = await this.load();
+    const session = db.interviewSessions.find((s) => s.id === id);
+    if (!session) return;
+    session.busy = false;
+    session.updatedAt = new Date().toISOString();
+    await this.persist();
+  }
+
+  async deleteInterviewSession(id: string): Promise<boolean> {
+    const db = await this.load();
+    const before = db.interviewSessions.length;
+    db.interviewSessions = db.interviewSessions.filter((s) => s.id !== id);
+    if (db.interviewSessions.length === before) return false;
+    await this.persist();
+    return true;
   }
 
   async saveExamAttempt(attempt: ExamAttemptRecord): Promise<ExamAttemptRecord> {

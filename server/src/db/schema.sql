@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS exam_attempts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS interview_sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  role TEXT NOT NULL,
+  course TEXT NOT NULL DEFAULT '',
+  language TEXT NOT NULL DEFAULT 'English',
+  total INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  results JSONB NOT NULL DEFAULT '[]'::jsonb,
+  busy BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_memories_user_id ON memories(user_id);
 CREATE INDEX IF NOT EXISTS idx_interview_reports_user_id ON interview_reports(user_id);
 CREATE INDEX IF NOT EXISTS idx_exam_attempts_user_id ON exam_attempts(user_id);

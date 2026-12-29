@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import { AuthUser, NavRoute } from '../types';
+import { AVATAR_PRESETS } from '../lib/settings';
 import { AscendLogo } from './AscendLogo';
 
 interface SidebarProps {
@@ -22,6 +23,8 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   user: AuthUser | null;
+  displayName?: string;
+  avatarId?: string;
   onSignInClick: () => void;
   onLogout: () => void;
 }
@@ -43,6 +46,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
   user,
+  displayName,
+  avatarId,
   onSignInClick,
   onLogout,
 }) => {
@@ -50,6 +55,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onSelect(id);
     onCloseMobile();
   };
+
+  const shownName = (displayName || user?.name || '').trim();
+  const initials = shownName
+    ? shownName
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() ?? '')
+        .join('')
+    : '';
+  const avatarPreset = AVATAR_PRESETS.find((a) => a.id === avatarId) ?? AVATAR_PRESETS[0];
 
   return (
     <>
@@ -120,11 +135,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {user ? (
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="flex min-w-0 items-center gap-2">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-500/25 text-violet-200">
-                  <User className="h-4 w-4" />
+                <div
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
+                >
+                  {initials || <User className="h-4 w-4" />}
                 </div>
                 <div className="min-w-0">
-                  <p className="truncate text-[13px] font-medium text-white">{user.name}</p>
+                  <p className="truncate text-[13px] font-medium text-white">
+                    {shownName || user.name}
+                  </p>
                   <p className="truncate text-[10.5px] text-ascend-dim">{user.email}</p>
                 </div>
               </div>
@@ -139,14 +158,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onSignInClick}
-              className="glass-pill flex w-full items-center justify-center gap-2 rounded-xl py-2 text-[13px] font-medium text-[#e5e8f8]"
-            >
-              <LogIn className="h-4 w-4 text-sky-300" />
-              <span>Sign in</span>
-            </button>
+            <div className="flex flex-col gap-2">
+              {shownName && (
+                <div className="flex items-center gap-2 px-1">
+                  <div
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
+                  >
+                    {initials || <User className="h-3.5 w-3.5" />}
+                  </div>
+                  <p className="truncate text-[13px] font-medium text-white">{shownName}</p>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onSignInClick}
+                className="glass-pill flex w-full items-center justify-center gap-2 rounded-xl py-2 text-[13px] font-medium text-[#e5e8f8]"
+              >
+                <LogIn className="h-4 w-4 text-sky-300" />
+                <span>Sign in</span>
+              </button>
+            </div>
           )}
           <p className="mt-3 px-1 text-[11px] leading-relaxed text-ascend-dim">
             From career confusion to career clarity.

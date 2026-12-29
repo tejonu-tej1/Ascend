@@ -21,6 +21,7 @@ import {
   evaluateInterviewTranscript,
   generateInterviewQuestion,
 } from './interview/service.js';
+import interviewRoutes from './interview/routes.js';
 import { SKILL_CATALOG } from './skills/catalog.js';
 import {
   computeDashboard,
@@ -520,6 +521,7 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
 // ============================================================================
 // Mock Interview & Rubric Report routes (Stage 4)
 // ============================================================================
+app.use('/api/interview', interviewRoutes);
 app.post('/api/interview/question', async (req, res) => {
   const provider = getLLMProvider();
   if (!provider.isConfigured()) {

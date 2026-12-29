@@ -128,3 +128,123 @@
     transform: none !important;
   }
 }
+
+/* Font size scaling (applied immediately via data-font-size on <html>) */
+html[data-font-size='small'] {
+  font-size: 14px;
+}
+
+html[data-font-size='medium'] {
+  font-size: 16px;
+}
+
+html[data-font-size='large'] {
+  font-size: 18px;
+}
+
+/* Light theme overrides (applied via data-theme="light" on <html>) */
+html[data-theme='light'],
+html[data-theme='light'] body,
+html[data-theme='light'] #root {
+  background-color: #f4f5fb;
+  color: #16182c;
+}
+
+html[data-theme='light'] .ascend-backdrop {
+  background:
+    radial-gradient(60% 50% at 50% 6%, rgba(124, 58, 237, 0.12) 0%, rgba(244, 245, 251, 0) 68%),
+    radial-gradient(45% 45% at 15% 85%, rgba(56, 189, 248, 0.11) 0%, rgba(244, 245, 251, 0) 70%),
+    linear-gradient(160deg, #fafaff 0%, #f1f3fa 52%, #e9ecf6 100%);
+  color: #16182c;
+}
+
+html[data-theme='light'] .glass-panel {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(22, 24, 44, 0.1);
+  box-shadow: 0 10px 30px rgba(30, 34, 70, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html[data-theme='light'] .glass-card {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(22, 24, 44, 0.1);
+  box-shadow: 0 8px 24px rgba(30, 34, 70, 0.07);
+}
+
+html[data-theme='light'] .glass-card:hover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(124, 58, 237, 0.35);
+}
+
+html[data-theme='light'] .glass-pill {
+  background: rgba(22, 24, 44, 0.05);
+  border-color: rgba(22, 24, 44, 0.14);
+  color: #1e2240;
+}
+
+html[data-theme='light'] .glass-pill:hover {
+  background: rgba(124, 58, 237, 0.1);
+  border-color: rgba(124, 58, 237, 0.35);
+}
+
+html[data-theme='light'] .nav-item-active {
+  background: linear-gradient(
+    95deg,
+    rgba(124, 58, 237, 0.18) 0%,
+    rgba(79, 70, 229, 0.12) 55%,
+    rgba(56, 189, 248, 0.1) 100%
+  );
+  border-color: rgba(124, 58, 237, 0.38);
+  color: #16182c;
+}
+
+html[data-theme='light'] .text-white {
+  color: #16182c;
+}
+
+html[data-theme='light'] .text-\[\#dce0f5\],
+html[data-theme='light'] .text-\[\#e5e8f8\],
+html[data-theme='light'] .text-\[\#e8ebfb\],
+html[data-theme='light'] .text-\[\#c8cde3\],
+html[data-theme='light'] .text-\[\#cfd4eb\],
+html[data-theme='light'] .text-\[\#c5cce6\],
+html[data-theme='light'] .text-\[\#d4d9f0\] {
+  color: #2c3152;
+}
+
+html[data-theme='light'] .text-ascend-muted {
+  color: #555c7a;
+}
+
+html[data-theme='light'] .text-ascend-dim {
+  color: #6b7290;
+}
+
+html[data-theme='light'] .voice-orb-btn,
+html[data-theme='light'] .voice-orb-btn span,
+html[data-theme='light'] .voice-orb-btn svg {
+  color: #ffffff;
+}
+
+html[data-theme='light'] input,
+html[data-theme='light'] textarea,
+html[data-theme='light'] select {
+  color: #16182c;
+}
+
+html[data-theme='light'] select option {
+  background-color: #ffffff;
+  color: #16182c;
+}
+
+html[data-theme='light'] .border-white\/\[0\.08\],
+html[data-theme='light'] .border-white\/\[0\.09\],
+html[data-theme='light'] .border-white\/\[0\.1\],
+html[data-theme='light'] .border-white\/12 {
+  border-color: rgba(22, 24, 44, 0.12);
+}
+
+html[data-theme='light'] .bg-white\/\[0\.045\],
+html[data-theme='light'] .bg-white\/\[0\.04\],
+html[data-theme='light'] .bg-white\/\[0\.03\] {
+  background-color: rgba(22, 24, 44, 0.04);
+}

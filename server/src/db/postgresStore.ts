@@ -6,6 +6,7 @@ import {
   DataStore,
   ExamAttemptRecord,
   InterviewReportRecord,
+  InterviewSessionRecord,
   MemoryCategory,
   MemoryRecord,
   StudentProfileRecord,
@@ -20,7 +21,7 @@ export class PostgresStore implements DataStore {
   private pool: pg.Pool;
 
   constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString, connectionTimeoutMillis: 2500 });
+    this.pool = new Pool({ connectionString, connectionTimeoutMillis: 15000 });
   }
 
   async init(): Promise<void> {
@@ -223,6 +224,81 @@ export class PostgresStore implements DataStore {
       transcript: Array.isArray(r.transcript) ? r.transcript : [],
       createdAt: new Date(r.createdAt).toISOString(),
     }));
+  }
+
+  async getInterviewSession(id: string): Promise<InterviewSessionRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id, user_id AS "userId", role, course, language, total, question,
+              results, busy, created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM interview_sessions WHERE id = $1 LIMIT 1`,
+      [id]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      ...row,
+      userId: row.userId ?? null,
+      results: Array.isArray(row.results) ? row.results : [],
+      busy: Boolean(row.busy),
+      createdAt: new Date(row.createdAt).toISOString(),
+      updatedAt: new Date(row.updatedAt).toISOString(),
+    };
+  }
+
+  async saveInterviewSession(session: InterviewSessionRecord): Promise<InterviewSessionRecord> {
+    await this.pool.query(
+      `INSERT INTO interview_sessions
+         (id, user_id, role, course, language, total, question, results, busy, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
+       ON CONFLICT (id) DO UPDATE SET
+         user_id = EXCLUDED.user_id,
+         role = EXCLUDED.role,
+         course = EXCLUDED.course,
+         language = EXCLUDED.language,
+         total = EXCLUDED.total,
+         question = EXCLUDED.question,
+         results = EXCLUDED.results,
+         busy = EXCLUDED.busy,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        session.id,
+        session.userId,
+        session.role,
+        session.course,
+        session.language,
+        session.total,
+        session.question,
+        JSON.stringify(session.results),
+        session.busy,
+        session.createdAt,
+        session.updatedAt,
+      ]
+    );
+    return session;
+  }
+
+  async acquireInterviewSessionLock(id: string): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE interview_sessions
+       SET busy = TRUE, updated_at = NOW()
+       WHERE id = $1 AND busy = FALSE`,
+      [id]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async releaseInterviewSessionLock(id: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE interview_sessions
+       SET busy = FALSE, updated_at = NOW()
+       WHERE id = $1`,
+      [id]
+    );
+  }
+
+  async deleteInterviewSession(id: string): Promise<boolean> {
+    const res = await this.pool.query(`DELETE FROM interview_sessions WHERE id = $1`, [id]);
+    return (res.rowCount ?? 0) > 0;
   }
 
   async saveExamAttempt(attempt: ExamAttemptRecord): Promise<ExamAttemptRecord> {

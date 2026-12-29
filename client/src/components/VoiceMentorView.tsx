@@ -21,10 +21,16 @@ import {
 } from '../types';
 import { WaveSphere } from './WaveSphere';
 import { ChooseVoiceModal } from './ChooseVoiceModal';
+import { CHAT_STORAGE_KEY } from '../lib/settings';
 
 interface VoiceMentorViewProps {
   language: SupportedLanguage;
   onLanguageChange: (lang: SupportedLanguage) => void;
+  voiceEnabled?: boolean;
+  voiceVolume?: number;
+  voiceSpeed?: number;
+  onVoiceSpeedChange?: (speed: number) => void;
+  chatResetToken?: number;
   initialPrompt?: string | null;
   autoStartVoice?: boolean;
   onConsumeInitialPrompt: () => void;
@@ -73,20 +79,64 @@ function extractCompleteSentences(buffer: string): { sentences: string[]; remain
 export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   language,
   onLanguageChange,
+  voiceEnabled = true,
+  voiceVolume = 1.0,
+  voiceSpeed,
+  onVoiceSpeedChange,
+  chatResetToken = 0,
   initialPrompt,
   autoStartVoice,
   onConsumeInitialPrompt,
   onSphereStateChange,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
+  const welcomeMessage = useCallback(
+    (): ChatMessage => ({
       id: 'welcome',
       role: 'assistant',
       content:
         'Hi! I am Ascend. Tell me what you are studying and what feels most confusing about your career right now — we will take it one step at a time.',
       timestamp: Date.now(),
-    },
-  ]);
+    }),
+    []
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(CHAT_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ChatMessage[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        content:
+          'Hi! I am Ascend. Tell me what you are studying and what feels most confusing about your career right now — we will take it one step at a time.',
+        timestamp: Date.now(),
+      },
+    ];
+  });
+
+  // Persist saved chat history across reloads
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
+    } catch {
+      // ignore storage errors
+    }
+  }, [messages]);
+
+  // Clear saved chat history when triggered from Settings -> Data & privacy
+  const prevResetTokenRef = useRef(chatResetToken);
+  useEffect(() => {
+    if (chatResetToken !== prevResetTokenRef.current) {
+      prevResetTokenRef.current = chatResetToken;
+      setMessages([welcomeMessage()]);
+    }
+  }, [chatResetToken, welcomeMessage]);
   const [input, setInput] = useState('');
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [audioLevel, setAudioLevel] = useState(0);
@@ -107,6 +157,9 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     return 'priya';
   });
   const [speechPace, setSpeechPace] = useState<number>(() => {
+    if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
+      return Math.min(2.0, Math.max(0.5, voiceSpeed));
+    }
     try {
       const raw = window.localStorage.getItem('ascend_tts_pace');
       const parsed = raw ? parseFloat(raw) : NaN;
@@ -116,6 +169,13 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     }
     return 1.0;
   });
+
+  // Keep speechPace synced when updated from Settings
+  useEffect(() => {
+    if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
+      setSpeechPace(Math.min(2.0, Math.max(0.5, voiceSpeed)));
+    }
+  }, [voiceSpeed]);
 
   const handleSelectVoice = useCallback((voiceId: string) => {
     if (!SARVAM_VOICES.some((v) => v.id === voiceId)) return;
@@ -127,15 +187,19 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     }
   }, []);
 
-  const handlePaceChange = useCallback((nextPace: number) => {
-    const clamped = Math.min(2.0, Math.max(0.5, nextPace));
-    setSpeechPace(clamped);
-    try {
-      window.localStorage.setItem('ascend_tts_pace', String(clamped));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const handlePaceChange = useCallback(
+    (nextPace: number) => {
+      const clamped = Math.min(2.0, Math.max(0.5, nextPace));
+      setSpeechPace(clamped);
+      onVoiceSpeedChange?.(clamped);
+      try {
+        window.localStorage.setItem('ascend_tts_pace', String(clamped));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [onVoiceSpeedChange]
+  );
 
   const selectedVoiceName =
     SARVAM_VOICES.find((v) => v.id === selectedVoice)?.name ?? 'Priya';
@@ -352,9 +416,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
 
       const source = ctx.createBufferSource();
       source.buffer = decoded;
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = Math.min(1, Math.max(0, voiceVolume));
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      source.connect(analyser);
+      source.connect(gainNode);
+      gainNode.connect(analyser);
       analyser.connect(ctx.destination);
       playbackSourceRef.current = source;
 
@@ -384,13 +451,13 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       if (playbackCtxRef.current === ctx) playbackCtxRef.current = null;
       setAudioLevel(0);
     },
-    [updateSphere]
+    [updateSphere, voiceVolume]
   );
 
   /** Queue a sentence to Sarvam TTS so sentences stream back-to-back seamlessly */
   const queueSarvamTTS = useCallback(
     (sentence: string, ttsController: AbortController) => {
-      if (isMuted || !sentence.trim() || ttsController.signal.aborted) return;
+      if (isMuted || !voiceEnabled || !sentence.trim() || ttsController.signal.aborted) return;
 
       // Kick off fetch immediately so audio is ready before the previous sentence ends
       const audioPromise = fetch('/api/voice/tts', {
@@ -434,12 +501,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           }
         });
     },
-    [isMuted, language, playWavWithAnalyser, scheduleRestartListening, selectedVoice, speechPace, updateSphere]
+    [isMuted, language, playWavWithAnalyser, scheduleRestartListening, selectedVoice, speechPace, updateSphere, voiceEnabled]
   );
 
   const speakBrowserFallback = useCallback(
     (text: string) => {
-      if (isMuted || !('speechSynthesis' in window) || !text.trim()) {
+      if (isMuted || !voiceEnabled || !('speechSynthesis' in window) || !text.trim()) {
         if (handsFreeRef.current) {
           scheduleRestartListening(400);
         } else {
@@ -457,6 +524,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         const langOpt = LANGUAGE_OPTIONS.find((l) => l.code === language) ?? LANGUAGE_OPTIONS[0];
         utterance.lang = langOpt.speechCode;
         utterance.rate = speechPace;
+        utterance.volume = Math.min(1, Math.max(0, voiceVolume));
 
         // Pick a matching Chrome voice when available
         const voices = window.speechSynthesis.getVoices();
@@ -507,7 +575,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         startUtterance();
       }
     },
-    [isMuted, language, scheduleRestartListening, speechPace, stopRecognition, stopSpeaking, updateSphere]
+    [isMuted, language, scheduleRestartListening, speechPace, stopRecognition, stopSpeaking, updateSphere, voiceEnabled, voiceVolume]
   );
 
   const sendMessage = useCallback(
