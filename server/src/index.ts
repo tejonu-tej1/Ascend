@@ -56,6 +56,20 @@ app.use(
 app.use(express.json({ limit: '4mb' }));
 app.use(attachOptionalAuth);
 
+let dataStoreInitPromise: Promise<unknown> | null = null;
+app.use(async (_req, _res, next) => {
+  try {
+    if (!dataStoreInitPromise) {
+      dataStoreInitPromise = initDataStore();
+    }
+    await dataStoreInitPromise;
+    next();
+  } catch (err) {
+    dataStoreInitPromise = null;
+    next(err);
+  }
+});
+
 const VALID_MEMORY_CATEGORIES: MemoryCategory[] = [
   'goal',
   'skill',
@@ -792,13 +806,17 @@ app.get('/api/roadmap', async (req: AuthedRequest, res) => {
   });
 });
 
-initDataStore().then((store) => {
-  app.listen(PORT, () => {
-    const provider = getLLMProvider();
-    const sarvam = getSarvamConfig();
-    console.log(
-      `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
-      }`
-    );
+if (!process.env.VERCEL) {
+  initDataStore().then((store) => {
+    app.listen(PORT, () => {
+      const provider = getLLMProvider();
+      const sarvam = getSarvamConfig();
+      console.log(
+        `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
+        }`
+      );
+    });
   });
-});
+}
+
+export default app;
