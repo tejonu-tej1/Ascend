@@ -185,6 +185,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
   const skipNextSaveRef = useRef(false);
+  const chatGenerationRef = useRef(0);
 
   // Persist active chat messages per user ID (or guest)
   useEffect(() => {
@@ -318,6 +319,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   }, [activeChatId, messages, sphereState, userId]);
 
   const handleNewChat = () => {
+    chatGenerationRef.current += 1;
+    stopAll();
     skipNextSaveRef.current = true;
     setActiveChatId(makeChatId());
     setMessages([welcomeMessage()]);
@@ -329,6 +332,10 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       setHistoryOpen(false);
       return;
     }
+    chatGenerationRef.current += 1;
+    const openGen = chatGenerationRef.current;
+    stopAll();
+
     if (!userId) {
       const found = loadGuestChats().find((c) => c.id === chatId);
       if (!found) return;
@@ -344,7 +351,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
         credentials: 'include',
       });
-      if (!res.ok) return;
+      if (!res.ok || chatGenerationRef.current !== openGen) return;
       const data = (await res.json()) as {
         chat?: {
           id: string;
@@ -357,7 +364,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           }>;
         };
       };
-      if (!data.chat) return;
+      if (!data.chat || chatGenerationRef.current !== openGen) return;
       skipNextSaveRef.current = true;
       setActiveChatId(data.chat.id);
       setMessages(
@@ -371,12 +378,18 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       );
       setHistoryOpen(false);
     } finally {
-      setLoadingChatId(null);
+      if (chatGenerationRef.current === openGen) {
+        setLoadingChatId(null);
+      }
     }
   };
 
   const handleDeleteChat = async (chatId: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (chatId === activeChatId) {
+      chatGenerationRef.current += 1;
+      stopAll();
+    }
     if (!userId) {
       const next = loadGuestChats().filter((c) => c.id !== chatId);
       saveGuestChats(next);
@@ -880,6 +893,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       abortRef.current = controller;
       const ttsController = new AbortController();
       ttsAbortRef.current = ttsController;
+      const generation = chatGenerationRef.current;
 
       let fullReply = '';
       let sentenceBuffer = '';
@@ -896,6 +910,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           }),
         });
 
+        if (chatGenerationRef.current !== generation || controller.signal.aborted) return;
+
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({ error: res.statusText }));
           throw new Error(errBody.error || `Server error (${res.status})`);
@@ -908,6 +924,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         let buffer = '';
 
         const handleSseLine = (rawLine: string) => {
+          if (chatGenerationRef.current !== generation || controller.signal.aborted) return;
           const line = rawLine.trim();
           if (!line.startsWith('data:')) return;
           const jsonStr = line.slice(5).trim();
@@ -922,7 +939,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             );
 
             // Stream each complete sentence straight into Sarvam TTS for low latency!
-            if (voiceMode === 'sarvam' && !isMuted) {
+            if (voiceMode === 'sarvam' && !isMuted && voiceEnabled) {
               const { sentences, remainder } = extractCompleteSentences(sentenceBuffer);
               sentenceBuffer = remainder;
               for (const s of sentences) {
