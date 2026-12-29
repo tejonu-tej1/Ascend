@@ -1,4 +1,5 @@
 {
+  "installCommand": "npm --prefix client install && npm --prefix server install",
   "buildCommand": "npm --prefix client run build && npm --prefix server run build",
   "outputDirectory": "client/dist",
   "functions": {
