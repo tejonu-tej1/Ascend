@@ -193,7 +193,11 @@ export class LocalJsonStore implements DataStore {
   async acquireInterviewSessionLock(id: string): Promise<boolean> {
     const db = await this.load();
     const session = db.interviewSessions.find((s) => s.id === id);
-    if (!session || session.busy) return false;
+    if (!session) return false;
+    const lockAgeMs = Date.now() - Date.parse(session.updatedAt);
+    if (session.busy && Number.isFinite(lockAgeMs) && lockAgeMs < 90_000) {
+      return false;
+    }
     session.busy = true;
     session.updatedAt = new Date().toISOString();
     await this.persist();

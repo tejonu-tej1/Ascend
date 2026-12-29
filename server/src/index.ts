@@ -55,6 +55,20 @@ app.use(
   })
 );
 app.use(express.json({ limit: '4mb' }));
+
+// Ensure the database store is initialized before handling API requests (required on serverless cold starts)
+app.use('/api', async (_req, res, next) => {
+  try {
+    await initDataStore();
+    next();
+  } catch (err) {
+    console.error('[ASCEND db] Initialization error:', err instanceof Error ? err.message : err);
+    res.status(503).json({
+      error: 'Database is currently unavailable. Please try again in a moment.',
+    });
+  }
+});
+
 app.use(attachOptionalAuth);
 
 const VALID_MEMORY_CATEGORIES: MemoryCategory[] = [
@@ -345,7 +359,7 @@ app.delete('/api/memories', requireAuth, async (req: AuthedRequest, res) => {
 // ============================================================================
 app.post(
   '/api/voice/stt',
-  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '15mb' }),
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '4mb' }),
   async (req, res) => {
     const sarvam = getSarvamConfig();
     if (!sarvam.configured) {
@@ -794,13 +808,23 @@ app.get('/api/roadmap', async (req: AuthedRequest, res) => {
   });
 });
 
-initDataStore().then((store) => {
-  app.listen(PORT, () => {
-    const provider = getLLMProvider();
-    const sarvam = getSarvamConfig();
-    console.log(
-      `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
-      }`
-    );
-  });
-});
+export { app };
+export default app;
+
+if (!process.env.VERCEL) {
+  initDataStore()
+    .then((store) => {
+      app.listen(PORT, () => {
+        const provider = getLLMProvider();
+        const sarvam = getSarvamConfig();
+        console.log(
+          `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
+          }`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('[ASCEND server] Startup failed:', err instanceof Error ? err.message : err);
+      process.exit(1);
+    });
+}

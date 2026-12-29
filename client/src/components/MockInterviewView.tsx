@@ -45,6 +45,8 @@ interface InterviewStepResponse {
   error?: string;
 }
 
+const MAX_AUDIO_BYTES = 4 * 1024 * 1024; // Keep under Vercel's 4.5 MB payload cap
+
 const LANGUAGE_NAME_MAP: Record<SupportedLanguage, string> = {
   en: 'English',
   te: 'Telugu',
@@ -263,9 +265,11 @@ export const MockInterviewView: React.FC<MockInterviewViewProps> = ({
 
       chunksRef.current = [];
       const mimeType = pickSupportedMimeType();
-      const current = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      const recorderOptions: MediaRecorderOptions = {
+        audioBitsPerSecond: 32000,
+        ...(mimeType ? { mimeType } : {}),
+      };
+      const current = new MediaRecorder(stream, recorderOptions);
 
       current.ondataavailable = (e) => {
         if (recorderRef.current === current && e.data && e.data.size > 0) {
@@ -348,6 +352,11 @@ export const MockInterviewView: React.FC<MockInterviewViewProps> = ({
     if (!recordedChunks.length) return '';
     const audio = new Blob(recordedChunks, { type: mimeType });
     if (audio.size < 100) return '';
+    if (audio.size > MAX_AUDIO_BYTES) {
+      throw new Error(
+        'That recording is too large to upload (max 4 MB). Please record a shorter answer or type it below.'
+      );
+    }
 
     const res = await fetch('/api/interview/transcribe', {
       method: 'POST',
@@ -358,6 +367,11 @@ export const MockInterviewView: React.FC<MockInterviewViewProps> = ({
       },
       body: audio,
     });
+    if (res.status === 413) {
+      throw new Error(
+        'That recording is too large to upload (max 4 MB). Please record a shorter answer or type it below.'
+      );
+    }
     const data = (await res.json()) as { transcript?: string; error?: string };
     if (!res.ok) throw new Error(data.error || `Transcription failed (${res.status})`);
     return (data.transcript || '').trim();

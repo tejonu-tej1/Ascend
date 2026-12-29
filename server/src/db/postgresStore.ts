@@ -278,10 +278,12 @@ export class PostgresStore implements DataStore {
   }
 
   async acquireInterviewSessionLock(id: string): Promise<boolean> {
+    // Allow stale locks (> 90s) to expire so a timed-out request cannot lock a session forever
     const res = await this.pool.query(
       `UPDATE interview_sessions
        SET busy = TRUE, updated_at = NOW()
-       WHERE id = $1 AND busy = FALSE`,
+       WHERE id = $1
+         AND (busy = FALSE OR updated_at < NOW() - INTERVAL '90 seconds')`,
       [id]
     );
     return (res.rowCount ?? 0) > 0;

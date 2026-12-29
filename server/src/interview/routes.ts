@@ -101,7 +101,7 @@ function buildReportFromSession(
 
 router.post(
   '/transcribe',
-  express.raw({ type: ['audio/*', 'video/*', 'application/octet-stream'], limit: '10mb' }),
+  express.raw({ type: ['audio/*', 'video/*', 'application/octet-stream'], limit: '4mb' }),
   async (req, res) => {
     try {
       const audioBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
