@@ -208,7 +208,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     }
 
     let cancelled = false;
-    fetch('/api/chats')
+    fetch('/api/chats', { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { chats?: RecentChatSummary[] } | null) => {
         if (!cancelled && data?.chats) {
@@ -293,10 +293,17 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
 
       fetch(`/api/chats/${encodeURIComponent(activeChatId)}`, {
         method: 'PUT',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: cleanMessages }),
       })
-        .then((r) => (r.ok ? r.json() : null))
+        .then(async (r) => {
+          if (r.status === 401) {
+            setErrorMsg('Your session expired. Please sign in again to save chats to your account.');
+            return null;
+          }
+          return r.ok ? r.json() : null;
+        })
         .then((data: { chat?: RecentChatSummary } | null) => {
           if (!data?.chat) return;
           setRecentChats((prev) => [
@@ -334,7 +341,9 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
 
     setLoadingChatId(chatId);
     try {
-      const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`);
+      const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+        credentials: 'include',
+      });
       if (!res.ok) return;
       const data = (await res.json()) as {
         chat?: {
@@ -387,7 +396,10 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       return;
     }
 
-    const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
     if (!res.ok) return;
     setRecentChats((prev) => prev.filter((c) => c.id !== chatId));
     if (chatId === activeChatId) {

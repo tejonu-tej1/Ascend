@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Request, Response, NextFunction } from 'express';
 
 const SESSION_COOKIE = 'ascend_session';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEV_SECRET_FILE = path.resolve(__dirname, '../../.data/.jwt-secret');
 
 let devSecretFallback: string | null = null;
 
@@ -10,10 +15,33 @@ function getSessionSecret(): string {
   if (configured && configured !== 'change-this-to-a-long-random-string') {
     return configured;
   }
-  // Ephemeral fallback for local dev only if JWT_SECRET is unset
-  if (!devSecretFallback) {
+  if (devSecretFallback) return devSecretFallback;
+
+  // Persist a local dev secret so server restarts don't invalidate signed-in cookies
+  if (!process.env.VERCEL && process.env.NODE_ENV !== 'production') {
+    try {
+      const existing = fs.readFileSync(DEV_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) {
+        devSecretFallback = existing;
+        return devSecretFallback;
+      }
+    } catch {
+      // File doesn't exist yet — create below
+    }
     devSecretFallback = crypto.randomBytes(32).toString('hex');
+    try {
+      fs.mkdirSync(path.dirname(DEV_SECRET_FILE), { recursive: true });
+      fs.writeFileSync(DEV_SECRET_FILE, devSecretFallback, { mode: 0o600 });
+    } catch {
+      // Fallback to in-memory only if filesystem is read-only
+    }
+    return devSecretFallback;
   }
+
+  console.warn(
+    '[ASCEND auth] JWT_SECRET is missing or still set to the placeholder value. Set a strong random JWT_SECRET in your production environment.'
+  );
+  devSecretFallback = crypto.randomBytes(32).toString('hex');
   return devSecretFallback;
 }
 
