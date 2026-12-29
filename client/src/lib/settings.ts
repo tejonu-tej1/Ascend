@@ -46,6 +46,42 @@ export const CHAT_STORAGE_KEY = 'ascend_chat_history';
 export const TTS_PACE_KEY = 'ascend_tts_pace';
 export const TTS_SPEAKER_KEY = 'ascend_tts_speaker';
 
+function scopeSuffix(userId?: string | null): string {
+  return userId ? userId : 'guest';
+}
+
+export function getSettingsStorageKey(userId?: string | null): string {
+  return `${SETTINGS_STORAGE_KEY}:${scopeSuffix(userId)}`;
+}
+
+export function getChatStorageKey(userId?: string | null): string {
+  return `${CHAT_STORAGE_KEY}:${scopeSuffix(userId)}`;
+}
+
+export function getTtsPaceKey(userId?: string | null): string {
+  return `${TTS_PACE_KEY}:${scopeSuffix(userId)}`;
+}
+
+export function getTtsSpeakerKey(userId?: string | null): string {
+  return `${TTS_SPEAKER_KEY}:${scopeSuffix(userId)}`;
+}
+
+/**
+ * One-time non-destructive migration of legacy unscoped localStorage keys
+ * into the guest bucket so existing data is preserved without leaking to users.
+ */
+function migrateLegacyKeyToGuest(legacyKey: string, guestKey: string): void {
+  try {
+    if (window.localStorage.getItem(guestKey) !== null) return;
+    const legacyValue = window.localStorage.getItem(legacyKey);
+    if (legacyValue !== null) {
+      window.localStorage.setItem(guestKey, legacyValue);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const DEFAULT_SETTINGS: AscendSettings = {
   profile: {
     displayName: '',
@@ -74,10 +110,16 @@ function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
 
-export function loadSettings(): AscendSettings {
+export function loadSettings(userId?: string | null): AscendSettings {
   try {
-    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
-    const savedPaceRaw = window.localStorage.getItem(TTS_PACE_KEY);
+    if (!userId) {
+      migrateLegacyKeyToGuest(SETTINGS_STORAGE_KEY, getSettingsStorageKey(null));
+      migrateLegacyKeyToGuest(TTS_PACE_KEY, getTtsPaceKey(null));
+      migrateLegacyKeyToGuest(TTS_SPEAKER_KEY, getTtsSpeakerKey(null));
+    }
+
+    const raw = window.localStorage.getItem(getSettingsStorageKey(userId));
+    const savedPaceRaw = window.localStorage.getItem(getTtsPaceKey(userId));
     const savedPace = savedPaceRaw ? parseFloat(savedPaceRaw) : NaN;
     const parsed = raw ? (JSON.parse(raw) as Partial<AscendSettings>) : {};
 
@@ -145,13 +187,35 @@ export function loadSettings(): AscendSettings {
   }
 }
 
-export function saveSettings(settings: AscendSettings): boolean {
+export function saveSettings(settings: AscendSettings, userId?: string | null): boolean {
   try {
-    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-    window.localStorage.setItem(TTS_PACE_KEY, String(settings.voice.speed));
+    window.localStorage.setItem(getSettingsStorageKey(userId), JSON.stringify(settings));
+    window.localStorage.setItem(getTtsPaceKey(userId), String(settings.voice.speed));
     return true;
   } catch {
     return false;
+  }
+}
+
+export function loadChatHistory<T>(userId?: string | null): T[] | null {
+  try {
+    if (!userId) {
+      migrateLegacyKeyToGuest(CHAT_STORAGE_KEY, getChatStorageKey(null));
+    }
+    const saved = window.localStorage.getItem(getChatStorageKey(userId));
+    if (!saved) return null;
+    const parsed = JSON.parse(saved) as T[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveChatHistory<T>(messages: T[], userId?: string | null): void {
+  try {
+    window.localStorage.setItem(getChatStorageKey(userId), JSON.stringify(messages));
+  } catch {
+    // ignore storage errors
   }
 }
 

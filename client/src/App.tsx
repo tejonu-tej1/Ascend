@@ -4,13 +4,13 @@ import { AuthUser, NavRoute, SphereState, SupportedLanguage } from './types';
 import {
   applyAppearance,
   AscendSettings,
-  CHAT_STORAGE_KEY,
   DEFAULT_SETTINGS,
+  getChatStorageKey,
+  getSettingsStorageKey,
+  getTtsPaceKey,
+  getTtsSpeakerKey,
   loadSettings,
   saveSettings,
-  SETTINGS_STORAGE_KEY,
-  TTS_PACE_KEY,
-  TTS_SPEAKER_KEY,
 } from './lib/settings';
 import { StarfieldBackground } from './components/StarfieldBackground';
 import { Sidebar } from './components/Sidebar';
@@ -29,8 +29,9 @@ import { AscendLogo } from './components/AscendLogo';
 export const App: React.FC = () => {
   const [activeRoute, setActiveRoute] = useState<NavRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [settings, setSettings] = useState<AscendSettings>(() => loadSettings());
-  const [language, setLanguage] = useState<SupportedLanguage>(() => loadSettings().language);
+  const [settings, setSettings] = useState<AscendSettings>(() => loadSettings(null));
+  const [settingsScope, setSettingsScope] = useState<string>('guest');
+  const [language, setLanguage] = useState<SupportedLanguage>(() => loadSettings(null).language);
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [autoStartVoice, setAutoStartVoice] = useState(false);
@@ -38,17 +39,30 @@ export const App: React.FC = () => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardRefresh, setDashboardRefresh] = useState(0);
   const [chatResetToken, setChatResetToken] = useState(0);
+  const activeUserId = user?.id ?? null;
 
-  // Apply appearance immediately & react to system theme changes
+  // Reload per-user settings whenever the signed-in account changes (login/logout/switch)
   useEffect(() => {
+    const scopeKey = activeUserId ?? 'guest';
+    const scoped = loadSettings(activeUserId);
+    setSettings(scoped);
+    setSettingsScope(scopeKey);
+    setLanguage(scoped.language);
+    applyAppearance(scoped.appearance);
+  }, [activeUserId]);
+
+  // Apply appearance immediately, persist to the active user's scope, & watch system theme
+  useEffect(() => {
+    const scopeKey = activeUserId ?? 'guest';
+    if (settingsScope !== scopeKey) return;
     applyAppearance(settings.appearance);
-    saveSettings(settings);
+    saveSettings(settings, activeUserId);
     if (settings.appearance.theme !== 'system' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: light)');
     const handler = () => applyAppearance(settings.appearance);
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
-  }, [settings]);
+  }, [settings, settingsScope, activeUserId]);
 
   const handleUpdateSettings = useCallback(
     (patch: {
@@ -81,25 +95,25 @@ export const App: React.FC = () => {
 
   const handleClearChatHistory = useCallback(() => {
     try {
-      window.localStorage.removeItem(CHAT_STORAGE_KEY);
+      window.localStorage.removeItem(getChatStorageKey(activeUserId));
     } catch {
       // ignore storage errors
     }
     setChatResetToken((n) => n + 1);
-  }, []);
+  }, [activeUserId]);
 
   const handleResetSettings = useCallback(() => {
     try {
-      window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
-      window.localStorage.removeItem(TTS_PACE_KEY);
-      window.localStorage.removeItem(TTS_SPEAKER_KEY);
+      window.localStorage.removeItem(getSettingsStorageKey(activeUserId));
+      window.localStorage.removeItem(getTtsPaceKey(activeUserId));
+      window.localStorage.removeItem(getTtsSpeakerKey(activeUserId));
     } catch {
       // ignore storage errors
     }
     setSettings(DEFAULT_SETTINGS);
     setLanguage(DEFAULT_SETTINGS.language);
     applyAppearance(DEFAULT_SETTINGS.appearance);
-  }, []);
+  }, [activeUserId]);
 
   // Hydrate current session on load
   useEffect(() => {
@@ -143,6 +157,8 @@ export const App: React.FC = () => {
       case 'voice':
         return (
           <VoiceMentorView
+            key={activeUserId ?? 'guest'}
+            userId={activeUserId}
             language={language}
             onLanguageChange={handleLanguageChange}
             voiceEnabled={settings.voice.enabled}
@@ -170,6 +186,7 @@ export const App: React.FC = () => {
       case 'settings':
         return (
           <SettingsView
+            userId={activeUserId}
             settings={settings}
             onUpdate={handleUpdateSettings}
             onClearChatHistory={handleClearChatHistory}
@@ -179,6 +196,7 @@ export const App: React.FC = () => {
       case 'interview':
         return (
           <MockInterviewView
+            key={activeUserId ?? 'guest'}
             user={user}
             language={settings.interview.language}
             defaultRole={settings.interview.defaultRole}

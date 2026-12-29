@@ -21,9 +21,15 @@ import {
 } from '../types';
 import { WaveSphere } from './WaveSphere';
 import { ChooseVoiceModal } from './ChooseVoiceModal';
-import { CHAT_STORAGE_KEY } from '../lib/settings';
+import {
+  getTtsPaceKey,
+  getTtsSpeakerKey,
+  loadChatHistory,
+  saveChatHistory,
+} from '../lib/settings';
 
 interface VoiceMentorViewProps {
+  userId?: string | null;
   language: SupportedLanguage;
   onLanguageChange: (lang: SupportedLanguage) => void;
   voiceEnabled?: boolean;
@@ -77,6 +83,7 @@ function extractCompleteSentences(buffer: string): { sentences: string[]; remain
 }
 
 export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
+  userId = null,
   language,
   onLanguageChange,
   voiceEnabled = true,
@@ -100,15 +107,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     []
   );
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const saved = window.localStorage.getItem(CHAT_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as ChatMessage[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // ignore storage errors
-    }
+    const saved = loadChatHistory<ChatMessage>(userId);
+    if (saved) return saved;
     return [
       {
         id: 'welcome',
@@ -120,14 +120,10 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     ];
   });
 
-  // Persist saved chat history across reloads
+  // Persist saved chat history per user ID (or guest)
   useEffect(() => {
-    try {
-      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(messages));
-    } catch {
-      // ignore storage errors
-    }
-  }, [messages]);
+    saveChatHistory(messages, userId);
+  }, [messages, userId]);
 
   // Clear saved chat history when triggered from Settings -> Data & privacy
   const prevResetTokenRef = useRef(chatResetToken);
@@ -149,7 +145,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState<string>(() => {
     try {
-      const saved = window.localStorage.getItem('ascend_tts_speaker');
+      const saved = window.localStorage.getItem(getTtsSpeakerKey(userId));
       if (saved && SARVAM_VOICES.some((v) => v.id === saved)) return saved;
     } catch {
       // ignore storage errors
@@ -161,7 +157,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       return Math.min(2.0, Math.max(0.5, voiceSpeed));
     }
     try {
-      const raw = window.localStorage.getItem('ascend_tts_pace');
+      const raw = window.localStorage.getItem(getTtsPaceKey(userId));
       const parsed = raw ? parseFloat(raw) : NaN;
       if (Number.isFinite(parsed)) return Math.min(2.0, Math.max(0.5, parsed));
     } catch {
@@ -177,15 +173,18 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     }
   }, [voiceSpeed]);
 
-  const handleSelectVoice = useCallback((voiceId: string) => {
-    if (!SARVAM_VOICES.some((v) => v.id === voiceId)) return;
-    setSelectedVoice(voiceId);
-    try {
-      window.localStorage.setItem('ascend_tts_speaker', voiceId);
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const handleSelectVoice = useCallback(
+    (voiceId: string) => {
+      if (!SARVAM_VOICES.some((v) => v.id === voiceId)) return;
+      setSelectedVoice(voiceId);
+      try {
+        window.localStorage.setItem(getTtsSpeakerKey(userId), voiceId);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [userId]
+  );
 
   const handlePaceChange = useCallback(
     (nextPace: number) => {
@@ -193,12 +192,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       setSpeechPace(clamped);
       onVoiceSpeedChange?.(clamped);
       try {
-        window.localStorage.setItem('ascend_tts_pace', String(clamped));
+        window.localStorage.setItem(getTtsPaceKey(userId), String(clamped));
       } catch {
         // ignore storage errors
       }
     },
-    [onVoiceSpeedChange]
+    [onVoiceSpeedChange, userId]
   );
 
   const selectedVoiceName =

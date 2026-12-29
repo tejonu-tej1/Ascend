@@ -57,6 +57,7 @@ async function processProfilePhoto(file: File): Promise<string> {
 }
 
 interface SettingsViewProps {
+  userId: string | null;
   settings: AscendSettings;
   onUpdate: (patch: {
     profile?: Partial<AscendSettings['profile']>;
@@ -70,6 +71,7 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  userId,
   settings,
   onUpdate,
   onClearChatHistory,
@@ -111,7 +113,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           photoUrl: dataUrl,
         },
       };
-      if (!saveSettings(nextSettings)) {
+      if (!saveSettings(nextSettings, userId)) {
         setPhotoError('Browser storage is full. Please clear some space or try a smaller image.');
         return;
       }
