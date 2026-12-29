@@ -254,6 +254,7 @@ export const App: React.FC = () => {
             user={user}
             displayName={settings.profile.displayName}
             avatarId={settings.profile.avatar}
+            avatarPhotoUrl={settings.profile.photoUrl}
             onSignInClick={() => setAuthModalOpen(true)}
             onLogout={() => void handleLogout()}
           />

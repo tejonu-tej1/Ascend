@@ -25,6 +25,7 @@ interface SidebarProps {
   user: AuthUser | null;
   displayName?: string;
   avatarId?: string;
+  avatarPhotoUrl?: string;
   onSignInClick: () => void;
   onLogout: () => void;
 }
@@ -48,6 +49,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   user,
   displayName,
   avatarId,
+  avatarPhotoUrl,
   onSignInClick,
   onLogout,
 }) => {
@@ -136,9 +138,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="flex min-w-0 items-center gap-2">
                 <div
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
                 >
-                  {initials || <User className="h-4 w-4" />}
+                  {avatarPhotoUrl ? (
+                    <img
+                      src={avatarPhotoUrl}
+                      alt="Profile photo"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    initials || <User className="h-4 w-4" />
+                  )}
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-[13px] font-medium text-white">
@@ -159,14 +169,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {shownName && (
+              {(shownName || avatarPhotoUrl) && (
                 <div className="flex items-center gap-2 px-1">
                   <div
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
+                    className={`flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br ${avatarPreset.gradient} text-[11px] font-bold text-white`}
                   >
-                    {initials || <User className="h-3.5 w-3.5" />}
+                    {avatarPhotoUrl ? (
+                      <img
+                        src={avatarPhotoUrl}
+                        alt="Profile photo"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      initials || <User className="h-3.5 w-3.5" />
+                    )}
                   </div>
-                  <p className="truncate text-[13px] font-medium text-white">{shownName}</p>
+                  <p className="truncate text-[13px] font-medium text-white">
+                    {shownName || 'Profile'}
+                  </p>
                 </div>
               )}
               <button

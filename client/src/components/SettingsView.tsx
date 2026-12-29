@@ -14,14 +14,47 @@ import {
   Sun,
   Moon,
   Monitor,
+  Upload,
 } from 'lucide-react';
 import {
   AscendSettings,
   AVATAR_PRESETS,
   FontSizeMode,
+  saveSettings,
   SimpleLanguage,
   ThemeMode,
 } from '../lib/settings';
+
+const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+
+async function processProfilePhoto(file: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read that image file.'));
+      el.src = objectUrl;
+    });
+
+    const size = Math.min(img.naturalWidth, img.naturalHeight);
+    if (!size) throw new Error('Invalid image dimensions.');
+    const sx = (img.naturalWidth - size) / 2;
+    const sy = (img.naturalHeight - size) / 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Could not process image in this browser.');
+    ctx.drawImage(img, sx, sy, size, size, 0, 0, 256, 256);
+
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 interface SettingsViewProps {
   settings: AscendSettings;
@@ -47,8 +80,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClearChat, setConfirmClearChat] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const testAudioRef = useRef<HTMLAudioElement | null>(null);
   const testUrlRef = useRef<string | null>(null);
+
+  const handlePhotoSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPhotoError(null);
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      setPhotoError('Please choose a JPG, PNG, or WEBP image.');
+      return;
+    }
+    if (file.size > MAX_PHOTO_BYTES) {
+      setPhotoError('That image is too large (max 5 MB). Please choose a smaller photo.');
+      return;
+    }
+
+    setProcessingPhoto(true);
+    try {
+      const dataUrl = await processProfilePhoto(file);
+      const nextSettings: AscendSettings = {
+        ...settings,
+        profile: {
+          ...settings.profile,
+          photoUrl: dataUrl,
+        },
+      };
+      if (!saveSettings(nextSettings)) {
+        setPhotoError('Browser storage is full. Please clear some space or try a smaller image.');
+        return;
+      }
+      onUpdate({ profile: { photoUrl: dataUrl } });
+      showNotice('Profile photo updated');
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error ? err.message : 'Could not process that photo. Please try another.'
+      );
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
 
   const showNotice = (msg: string) => {
     setNotice(msg);
@@ -168,9 +244,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-center">
           <div
-            className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-gradient-to-br ${selectedAvatar.gradient} text-[18px] font-bold text-white shadow-lg`}
+            className={`flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br ${selectedAvatar.gradient} text-[18px] font-bold text-white shadow-lg`}
           >
-            {initials || <User className="h-6 w-6" />}
+            {settings.profile.photoUrl ? (
+              <img
+                src={settings.profile.photoUrl}
+                alt="Profile photo"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              initials || <User className="h-6 w-6" />
+            )}
           </div>
           <div className="flex-1">
             <label className="mb-1 block text-[12.5px] text-[#c8cde3]">Display name</label>
@@ -184,6 +268,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
+        <div className="mt-4 flex flex-wrap items-center gap-2.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(e) => void handlePhotoSelect(e)}
+          />
+          <button
+            type="button"
+            disabled={processingPhoto}
+            onClick={() => fileInputRef.current?.click()}
+            className="glass-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-medium text-white disabled:opacity-50"
+          >
+            {processingPhoto ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+            ) : (
+              <Upload className="h-3.5 w-3.5 text-sky-300" />
+            )}
+            <span>{processingPhoto ? 'Processing…' : 'Upload photo'}</span>
+          </button>
+
+          {settings.profile.photoUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                setPhotoError(null);
+                onUpdate({ profile: { photoUrl: '' } });
+                showNotice('Photo removed');
+              }}
+              className="glass-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] text-rose-200"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Remove photo</span>
+            </button>
+          )}
+
+          <span className="text-[11.5px] text-ascend-dim">
+            JPG, PNG or WEBP · max 5 MB · saved locally only
+          </span>
+        </div>
+
+        {photoError && (
+          <p className="mt-2 inline-flex items-center gap-1.5 text-[12.5px] text-rose-300">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            {photoError}
+          </p>
+        )}
+
         <div className="mt-4">
           <p className="mb-2 text-[12.5px] text-[#c8cde3]">Avatar style</p>
           <div className="flex flex-wrap gap-2.5">
@@ -193,7 +326,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <button
                   key={preset.id}
                   type="button"
-                  onClick={() => onUpdate({ profile: { avatar: preset.id } })}
+                  onClick={() => onUpdate({ profile: { avatar: preset.id, photoUrl: '' } })}
                   aria-label={`${preset.label} avatar`}
                   aria-pressed={active}
                   className={`flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br ${preset.gradient} text-white transition ${

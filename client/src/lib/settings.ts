@@ -21,6 +21,7 @@ export interface AscendSettings {
   profile: {
     displayName: string;
     avatar: string;
+    photoUrl: string;
   };
   appearance: {
     theme: ThemeMode;
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: AscendSettings = {
   profile: {
     displayName: '',
     avatar: 'violet',
+    photoUrl: '',
   },
   appearance: {
     theme: 'dark',
@@ -93,6 +95,11 @@ export function loadSettings(): AscendSettings {
           avatar && AVATAR_PRESETS.some((a) => a.id === avatar)
             ? avatar
             : DEFAULT_SETTINGS.profile.avatar,
+        photoUrl:
+          typeof parsed.profile?.photoUrl === 'string' &&
+          parsed.profile.photoUrl.startsWith('data:image/')
+            ? parsed.profile.photoUrl
+            : '',
       },
       appearance: {
         theme: theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'dark',
@@ -138,12 +145,13 @@ export function loadSettings(): AscendSettings {
   }
 }
 
-export function saveSettings(settings: AscendSettings): void {
+export function saveSettings(settings: AscendSettings): boolean {
   try {
     window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
     window.localStorage.setItem(TTS_PACE_KEY, String(settings.voice.speed));
+    return true;
   } catch {
-    // ignore storage errors
+    return false;
   }
 }
 
