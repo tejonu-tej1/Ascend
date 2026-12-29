@@ -232,7 +232,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveRoute('home')}
             className="focus:outline-none"
           >
-            <AscendLogo size={26} />
+            <AscendLogo size={32} />
           </button>
           <button
             type="button"

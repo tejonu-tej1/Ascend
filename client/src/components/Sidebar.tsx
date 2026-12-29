@@ -90,7 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => handleSelect('home')}
             className="text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/70 rounded-lg"
           >
-            <AscendLogo size={28} />
+            <AscendLogo size={36} />
           </button>
 
           <button
