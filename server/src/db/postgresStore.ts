@@ -29,7 +29,24 @@ export class PostgresStore implements DataStore {
   async init(): Promise<void> {
     const client = await this.pool.connect();
     try {
-      const schemaSql = await fs.readFile(path.join(__dirname, 'schema.sql'), 'utf8');
+      const candidates = [
+        path.join(__dirname, 'schema.sql'),
+        path.resolve(__dirname, '../src/db/schema.sql'),
+        path.resolve(process.cwd(), 'server/src/db/schema.sql'),
+        path.resolve(process.cwd(), 'server/dist/db/schema.sql'),
+      ];
+      let schemaSql: string | null = null;
+      for (const candidate of candidates) {
+        try {
+          schemaSql = await fs.readFile(candidate, 'utf8');
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        }
+      }
+      if (schemaSql === null) {
+        throw new Error(`Could not locate schema.sql. Checked: ${candidates.join(', ')}`);
+      }
       await client.query(schemaSql);
     } finally {
       client.release();
