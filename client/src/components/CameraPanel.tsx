@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { Camera } from 'lucide-react';
 
 type Capture = () => string | undefined;
 
@@ -45,13 +46,21 @@ export function CameraPanel({ captureRef }: { captureRef: MutableRefObject<Captu
     };
   }, [on, facing, captureRef]);
 
-  const button = 'rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm text-white';
+  const button =
+    'inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-sm text-white';
   return (
     <div className="my-3 flex flex-col items-center gap-2">
       {on && <video ref={videoRef} muted playsInline className="w-full max-w-sm rounded-2xl" />}
       <div className="flex gap-2">
         <button type="button" className={button} onClick={() => setOn(!on)}>
-          {on ? 'Turn camera off' : '📷 Camera'}
+          {on ? (
+            'Turn camera off'
+          ) : (
+            <>
+              <Camera className="h-4 w-4" />
+              <span>Camera</span>
+            </>
+          )}
         </button>
         {on && (
           <button type="button" className={button} onClick={() => setFacing(facing === 'user' ? 'environment' : 'user')}>

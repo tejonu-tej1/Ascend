@@ -10,6 +10,10 @@ import {
   VolumeX,
   Sparkles,
   SlidersHorizontal,
+  History,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { CameraPanel } from './CameraPanel';
 import {
@@ -21,10 +25,70 @@ import {
 } from '../types';
 import { WaveSphere } from './WaveSphere';
 import { ChooseVoiceModal } from './ChooseVoiceModal';
+import {
+  getTtsPaceKey,
+  getTtsSpeakerKey,
+  loadChatHistory,
+  saveChatHistory,
+} from '../lib/settings';
+
+interface RecentChatSummary {
+  id: string;
+  title: string;
+  messageCount: number;
+  updatedAt: string;
+}
+
+interface StoredGuestChat extends RecentChatSummary {
+  messages: ChatMessage[];
+}
+
+function getGuestChatsKey(userId?: string | null): string {
+  return `ascend_recent_chats:${userId ?? 'guest'}`;
+}
+
+function makeChatId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function deriveLocalTitle(msgs: ChatMessage[]): string {
+  const firstUser = msgs.find((m) => m.role === 'user' && m.content.trim());
+  if (!firstUser) return 'New chat';
+  const clean = firstUser.content.replace(/\s+/g, ' ').trim();
+  return clean.length > 52 ? `${clean.slice(0, 49)}…` : clean;
+}
+
+function loadGuestChats(): StoredGuestChat[] {
+  try {
+    const raw = window.localStorage.getItem(getGuestChatsKey(null));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as StoredGuestChat[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestChats(chats: StoredGuestChat[]): void {
+  try {
+    window.localStorage.setItem(getGuestChatsKey(null), JSON.stringify(chats.slice(0, 40)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface VoiceMentorViewProps {
+  userId?: string | null;
   language: SupportedLanguage;
   onLanguageChange: (lang: SupportedLanguage) => void;
+  voiceEnabled?: boolean;
+  voiceVolume?: number;
+  voiceSpeed?: number;
+  onVoiceSpeedChange?: (speed: number) => void;
+  chatResetToken?: number;
   initialPrompt?: string | null;
   autoStartVoice?: boolean;
   onConsumeInitialPrompt: () => void;
@@ -71,22 +135,104 @@ function extractCompleteSentences(buffer: string): { sentences: string[]; remain
 }
 
 export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
+  userId = null,
   language,
   onLanguageChange,
+  voiceEnabled = true,
+  voiceVolume = 1.0,
+  voiceSpeed,
+  onVoiceSpeedChange,
+  chatResetToken = 0,
   initialPrompt,
   autoStartVoice,
   onConsumeInitialPrompt,
   onSphereStateChange,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
+  const welcomeMessage = useCallback(
+    (): ChatMessage => ({
       id: 'welcome',
       role: 'assistant',
       content:
         'Hi! I am Ascend. Tell me what you are studying and what feels most confusing about your career right now — we will take it one step at a time.',
       timestamp: Date.now(),
-    },
-  ]);
+    }),
+    []
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const saved = loadChatHistory<ChatMessage>(userId);
+    if (saved) return saved;
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        content:
+          'Hi! I am Ascend. Tell me what you are studying and what feels most confusing about your career right now — we will take it one step at a time.',
+        timestamp: Date.now(),
+      },
+    ];
+  });
+
+  const [activeChatId, setActiveChatId] = useState<string>(() => makeChatId());
+  const [recentChats, setRecentChats] = useState<RecentChatSummary[]>(() => {
+    if (userId) return [];
+    return loadGuestChats().map(({ id, title, messageCount, updatedAt }) => ({
+      id,
+      title,
+      messageCount,
+      updatedAt,
+    }));
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
+  const skipNextSaveRef = useRef(false);
+  const chatGenerationRef = useRef(0);
+
+  // Persist active chat messages per user ID (or guest)
+  useEffect(() => {
+    saveChatHistory(messages, userId);
+  }, [messages, userId]);
+
+  // Load recent chats list from PostgreSQL (signed-in) or localStorage (guest)
+  useEffect(() => {
+    if (!userId) {
+      setRecentChats(
+        loadGuestChats()
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+          .map(({ id, title, messageCount, updatedAt }) => ({
+            id,
+            title,
+            messageCount,
+            updatedAt,
+          }))
+      );
+      return;
+    }
+
+    let cancelled = false;
+    fetch('/api/chats', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { chats?: RecentChatSummary[] } | null) => {
+        if (!cancelled && data?.chats) {
+          setRecentChats(data.chats);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // Clear saved chat history when triggered from Settings -> Data & privacy
+  const prevResetTokenRef = useRef(chatResetToken);
+  useEffect(() => {
+    if (chatResetToken !== prevResetTokenRef.current) {
+      prevResetTokenRef.current = chatResetToken;
+      skipNextSaveRef.current = true;
+      setActiveChatId(makeChatId());
+      setRecentChats([]);
+      setMessages([welcomeMessage()]);
+    }
+  }, [chatResetToken, welcomeMessage]);
   const [input, setInput] = useState('');
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [audioLevel, setAudioLevel] = useState(0);
@@ -97,9 +243,187 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const [voiceMode, setVoiceMode] = useState<'sarvam' | 'browser'>('browser');
   const [llmLabel, setLlmLabel] = useState('Gemini');
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
+
+  // Auto-save active conversation (text only, never audio or photos) once a user message exists
+  useEffect(() => {
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const hasUserMsg = messages.some((m) => m.role === 'user' && m.content.trim().length > 0);
+    if (!hasUserMsg || sphereState === 'thinking') return;
+
+    const timer = window.setTimeout(() => {
+      const cleanMessages = messages
+        .filter((m) => m.content.trim().length > 0)
+        .map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          language: m.language,
+          timestamp: m.timestamp,
+        }));
+      if (cleanMessages.length === 0) return;
+
+      const title = deriveLocalTitle(cleanMessages);
+      const updatedAt = new Date().toISOString();
+
+      if (!userId) {
+        const existing = loadGuestChats().filter((c) => c.id !== activeChatId);
+        const next: StoredGuestChat[] = [
+          {
+            id: activeChatId,
+            title,
+            messageCount: cleanMessages.length,
+            updatedAt,
+            messages: cleanMessages,
+          },
+          ...existing,
+        ];
+        saveGuestChats(next);
+        setRecentChats(
+          next.map(({ id, title: t, messageCount, updatedAt: u }) => ({
+            id,
+            title: t,
+            messageCount,
+            updatedAt: u,
+          }))
+        );
+        return;
+      }
+
+      fetch(`/api/chats/${encodeURIComponent(activeChatId)}`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: cleanMessages }),
+      })
+        .then(async (r) => {
+          if (r.status === 401) {
+            setErrorMsg('Your session expired. Please sign in again to save chats to your account.');
+            return null;
+          }
+          return r.ok ? r.json() : null;
+        })
+        .then((data: { chat?: RecentChatSummary } | null) => {
+          if (!data?.chat) return;
+          setRecentChats((prev) => [
+            data.chat!,
+            ...prev.filter((c) => c.id !== data.chat!.id),
+          ]);
+        })
+        .catch(() => {});
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [activeChatId, messages, sphereState, userId]);
+
+  const handleNewChat = () => {
+    chatGenerationRef.current += 1;
+    stopAll();
+    skipNextSaveRef.current = true;
+    setActiveChatId(makeChatId());
+    setMessages([welcomeMessage()]);
+    setHistoryOpen(false);
+  };
+
+  const handleOpenChat = async (chatId: string) => {
+    if (chatId === activeChatId) {
+      setHistoryOpen(false);
+      return;
+    }
+    chatGenerationRef.current += 1;
+    const openGen = chatGenerationRef.current;
+    stopAll();
+
+    if (!userId) {
+      const found = loadGuestChats().find((c) => c.id === chatId);
+      if (!found) return;
+      skipNextSaveRef.current = true;
+      setActiveChatId(found.id);
+      setMessages(found.messages);
+      setHistoryOpen(false);
+      return;
+    }
+
+    setLoadingChatId(chatId);
+    try {
+      const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+        credentials: 'include',
+      });
+      if (!res.ok || chatGenerationRef.current !== openGen) return;
+      const data = (await res.json()) as {
+        chat?: {
+          id: string;
+          messages: Array<{
+            id: string;
+            role: 'user' | 'assistant';
+            content: string;
+            language?: SupportedLanguage;
+            createdAt: string;
+          }>;
+        };
+      };
+      if (!data.chat || chatGenerationRef.current !== openGen) return;
+      skipNextSaveRef.current = true;
+      setActiveChatId(data.chat.id);
+      setMessages(
+        data.chat.messages.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          language: m.language,
+          timestamp: Date.parse(m.createdAt) || Date.now(),
+        }))
+      );
+      setHistoryOpen(false);
+    } finally {
+      if (chatGenerationRef.current === openGen) {
+        setLoadingChatId(null);
+      }
+    }
+  };
+
+  const handleDeleteChat = async (chatId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (chatId === activeChatId) {
+      chatGenerationRef.current += 1;
+      stopAll();
+    }
+    if (!userId) {
+      const next = loadGuestChats().filter((c) => c.id !== chatId);
+      saveGuestChats(next);
+      setRecentChats(
+        next.map(({ id, title, messageCount, updatedAt }) => ({
+          id,
+          title,
+          messageCount,
+          updatedAt,
+        }))
+      );
+      if (chatId === activeChatId) {
+        skipNextSaveRef.current = true;
+        setActiveChatId(makeChatId());
+        setMessages([welcomeMessage()]);
+      }
+      return;
+    }
+
+    const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) return;
+    setRecentChats((prev) => prev.filter((c) => c.id !== chatId));
+    if (chatId === activeChatId) {
+      skipNextSaveRef.current = true;
+      setActiveChatId(makeChatId());
+      setMessages([welcomeMessage()]);
+    }
+  };
   const [selectedVoice, setSelectedVoice] = useState<string>(() => {
     try {
-      const saved = window.localStorage.getItem('ascend_tts_speaker');
+      const saved = window.localStorage.getItem(getTtsSpeakerKey(userId));
       if (saved && SARVAM_VOICES.some((v) => v.id === saved)) return saved;
     } catch {
       // ignore storage errors
@@ -107,8 +431,11 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     return 'priya';
   });
   const [speechPace, setSpeechPace] = useState<number>(() => {
+    if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
+      return Math.min(2.0, Math.max(0.5, voiceSpeed));
+    }
     try {
-      const raw = window.localStorage.getItem('ascend_tts_pace');
+      const raw = window.localStorage.getItem(getTtsPaceKey(userId));
       const parsed = raw ? parseFloat(raw) : NaN;
       if (Number.isFinite(parsed)) return Math.min(2.0, Math.max(0.5, parsed));
     } catch {
@@ -117,25 +444,39 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     return 1.0;
   });
 
-  const handleSelectVoice = useCallback((voiceId: string) => {
-    if (!SARVAM_VOICES.some((v) => v.id === voiceId)) return;
-    setSelectedVoice(voiceId);
-    try {
-      window.localStorage.setItem('ascend_tts_speaker', voiceId);
-    } catch {
-      // ignore storage errors
+  // Keep speechPace synced when updated from Settings
+  useEffect(() => {
+    if (typeof voiceSpeed === 'number' && Number.isFinite(voiceSpeed)) {
+      setSpeechPace(Math.min(2.0, Math.max(0.5, voiceSpeed)));
     }
-  }, []);
+  }, [voiceSpeed]);
 
-  const handlePaceChange = useCallback((nextPace: number) => {
-    const clamped = Math.min(2.0, Math.max(0.5, nextPace));
-    setSpeechPace(clamped);
-    try {
-      window.localStorage.setItem('ascend_tts_pace', String(clamped));
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  const handleSelectVoice = useCallback(
+    (voiceId: string) => {
+      if (!SARVAM_VOICES.some((v) => v.id === voiceId)) return;
+      setSelectedVoice(voiceId);
+      try {
+        window.localStorage.setItem(getTtsSpeakerKey(userId), voiceId);
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [userId]
+  );
+
+  const handlePaceChange = useCallback(
+    (nextPace: number) => {
+      const clamped = Math.min(2.0, Math.max(0.5, nextPace));
+      setSpeechPace(clamped);
+      onVoiceSpeedChange?.(clamped);
+      try {
+        window.localStorage.setItem(getTtsPaceKey(userId), String(clamped));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [onVoiceSpeedChange, userId]
+  );
 
   const selectedVoiceName =
     SARVAM_VOICES.find((v) => v.id === selectedVoice)?.name ?? 'Priya';
@@ -352,9 +693,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
 
       const source = ctx.createBufferSource();
       source.buffer = decoded;
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = Math.min(1, Math.max(0, voiceVolume));
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      source.connect(analyser);
+      source.connect(gainNode);
+      gainNode.connect(analyser);
       analyser.connect(ctx.destination);
       playbackSourceRef.current = source;
 
@@ -384,13 +728,13 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       if (playbackCtxRef.current === ctx) playbackCtxRef.current = null;
       setAudioLevel(0);
     },
-    [updateSphere]
+    [updateSphere, voiceVolume]
   );
 
   /** Queue a sentence to Sarvam TTS so sentences stream back-to-back seamlessly */
   const queueSarvamTTS = useCallback(
     (sentence: string, ttsController: AbortController) => {
-      if (isMuted || !sentence.trim() || ttsController.signal.aborted) return;
+      if (isMuted || !voiceEnabled || !sentence.trim() || ttsController.signal.aborted) return;
 
       // Kick off fetch immediately so audio is ready before the previous sentence ends
       const audioPromise = fetch('/api/voice/tts', {
@@ -434,12 +778,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           }
         });
     },
-    [isMuted, language, playWavWithAnalyser, scheduleRestartListening, selectedVoice, speechPace, updateSphere]
+    [isMuted, language, playWavWithAnalyser, scheduleRestartListening, selectedVoice, speechPace, updateSphere, voiceEnabled]
   );
 
   const speakBrowserFallback = useCallback(
     (text: string) => {
-      if (isMuted || !('speechSynthesis' in window) || !text.trim()) {
+      if (isMuted || !voiceEnabled || !('speechSynthesis' in window) || !text.trim()) {
         if (handsFreeRef.current) {
           scheduleRestartListening(400);
         } else {
@@ -457,6 +801,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         const langOpt = LANGUAGE_OPTIONS.find((l) => l.code === language) ?? LANGUAGE_OPTIONS[0];
         utterance.lang = langOpt.speechCode;
         utterance.rate = speechPace;
+        utterance.volume = Math.min(1, Math.max(0, voiceVolume));
 
         // Pick a matching Chrome voice when available
         const voices = window.speechSynthesis.getVoices();
@@ -507,7 +852,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         startUtterance();
       }
     },
-    [isMuted, language, scheduleRestartListening, speechPace, stopRecognition, stopSpeaking, updateSphere]
+    [isMuted, language, scheduleRestartListening, speechPace, stopRecognition, stopSpeaking, updateSphere, voiceEnabled, voiceVolume]
   );
 
   const sendMessage = useCallback(
@@ -548,6 +893,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       abortRef.current = controller;
       const ttsController = new AbortController();
       ttsAbortRef.current = ttsController;
+      const generation = chatGenerationRef.current;
 
       let fullReply = '';
       let sentenceBuffer = '';
@@ -564,6 +910,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           }),
         });
 
+        if (chatGenerationRef.current !== generation || controller.signal.aborted) return;
+
         if (!res.ok) {
           const errBody = await res.json().catch(() => ({ error: res.statusText }));
           throw new Error(errBody.error || `Server error (${res.status})`);
@@ -576,6 +924,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         let buffer = '';
 
         const handleSseLine = (rawLine: string) => {
+          if (chatGenerationRef.current !== generation || controller.signal.aborted) return;
           const line = rawLine.trim();
           if (!line.startsWith('data:')) return;
           const jsonStr = line.slice(5).trim();
@@ -590,7 +939,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             );
 
             // Stream each complete sentence straight into Sarvam TTS for low latency!
-            if (voiceMode === 'sarvam' && !isMuted) {
+            if (voiceMode === 'sarvam' && !isMuted && voiceEnabled) {
               const { sentences, remainder } = extractCompleteSentences(sentenceBuffer);
               sentenceBuffer = remainder;
               for (const s of sentences) {
@@ -1142,6 +1491,94 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         </div>
         <CameraPanel captureRef={captureRef} />
       </div>
+
+      {/* Recent chats bar (mobile toggle + New chat) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => setHistoryOpen((prev) => !prev)}
+          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] text-[#dce0f5]"
+        >
+          <History className="h-3.5 w-3.5 text-sky-300" />
+          <span>Recent chats ({recentChats.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="glass-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] text-white"
+        >
+          <Plus className="h-3.5 w-3.5 text-violet-300" />
+          <span>New chat</span>
+        </button>
+      </div>
+
+      {historyOpen && (
+        <div className="glass-panel rounded-[20px] p-3.5">
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-[12px] font-semibold uppercase tracking-wider text-sky-300">
+              Recent chats
+            </p>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              aria-label="Close recent chats"
+              className="rounded-lg p-1 text-ascend-muted hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {recentChats.length === 0 ? (
+            <p className="py-3 text-center text-[12.5px] text-ascend-muted">
+              No saved chats yet. Ask a question to start one.
+            </p>
+          ) : (
+            <div className="max-h-[220px] space-y-1.5 overflow-y-auto pr-1">
+              {recentChats.map((chat) => {
+                const isActive = chat.id === activeChatId;
+                return (
+                  <div
+                    key={chat.id}
+                    onClick={() => void handleOpenChat(chat.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleOpenChat(chat.id);
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition ${
+                      isActive
+                        ? 'nav-item-active text-white'
+                        : 'border border-transparent bg-white/[0.03] text-[#dce0f5] hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium">
+                        {loadingChatId === chat.id ? 'Loading…' : chat.title}
+                      </p>
+                      <p className="text-[11px] text-ascend-dim">
+                        {chat.messageCount} messages
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => void handleDeleteChat(chat.id, e)}
+                      aria-label={`Delete chat ${chat.title}`}
+                      title="Delete chat"
+                      className="rounded-lg p-1.5 text-ascend-muted opacity-80 transition hover:bg-rose-500/20 hover:text-rose-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Transcript / text chat fallback */}
       <div className="glass-panel flex min-h-[200px] flex-1 flex-col overflow-hidden rounded-[24px]">

@@ -68,6 +68,55 @@ export interface ExamAttemptRecord {
   createdAt: string;
 }
 
+export interface InterviewSessionResult {
+  question: string;
+  answer: string;
+  score: number;
+  sufficient: boolean;
+  feedback: string;
+  betterAnswer: string;
+}
+
+export interface InterviewSessionRecord {
+  id: string;
+  userId: string | null;
+  role: string;
+  course: string;
+  language: string;
+  total: number;
+  question: string;
+  results: InterviewSessionResult[];
+  busy: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  language?: string;
+  createdAt: string;
+}
+
+export interface ChatConversationSummary {
+  id: string;
+  userId: string;
+  title: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatConversationRecord {
+  id: string;
+  userId: string;
+  title: string;
+  messages: ChatMessageRecord[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DataStore {
   readonly mode: 'postgres' | 'local-json-dev';
   findUserByEmail(email: string): Promise<UserRecord | null>;
@@ -86,6 +135,16 @@ export interface DataStore {
   clearMemories(userId: string): Promise<number>;
   saveInterviewReport(report: InterviewReportRecord): Promise<InterviewReportRecord>;
   listInterviewReports(userId: string): Promise<InterviewReportRecord[]>;
+  getInterviewSession(id: string): Promise<InterviewSessionRecord | null>;
+  saveInterviewSession(session: InterviewSessionRecord): Promise<InterviewSessionRecord>;
+  acquireInterviewSessionLock(id: string): Promise<boolean>;
+  releaseInterviewSessionLock(id: string): Promise<void>;
+  deleteInterviewSession(id: string): Promise<boolean>;
   saveExamAttempt(attempt: ExamAttemptRecord): Promise<ExamAttemptRecord>;
   listExamAttempts(userId: string): Promise<ExamAttemptRecord[]>;
+  listConversations(userId: string): Promise<ChatConversationSummary[]>;
+  getConversation(userId: string, id: string): Promise<ChatConversationRecord | null>;
+  saveConversation(convo: ChatConversationRecord): Promise<ChatConversationRecord>;
+  deleteConversation(userId: string, id: string): Promise<boolean>;
+  clearConversations(userId: string): Promise<number>;
 }

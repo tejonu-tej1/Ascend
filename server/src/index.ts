@@ -21,6 +21,7 @@ import {
   evaluateInterviewTranscript,
   generateInterviewQuestion,
 } from './interview/service.js';
+import interviewRoutes from './interview/routes.js';
 import { SKILL_CATALOG } from './skills/catalog.js';
 import {
   computeDashboard,
@@ -37,6 +38,11 @@ import {
   signSessionToken,
   verifyPassword,
 } from './auth/security.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
+
+const aiRateLimit = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'ai' });
+const voiceRateLimit = createRateLimiter({ windowMs: 60_000, max: 40, keyPrefix: 'voice' });
+const interviewRateLimit = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'interview' });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Load root .env first, then server/.env if present
@@ -54,21 +60,21 @@ app.use(
   })
 );
 app.use(express.json({ limit: '4mb' }));
-app.use(attachOptionalAuth);
 
-let dataStoreInitPromise: Promise<unknown> | null = null;
-app.use(async (_req, _res, next) => {
+// Ensure the database store is initialized before handling API requests (required on serverless cold starts)
+app.use('/api', async (_req, res, next) => {
   try {
-    if (!dataStoreInitPromise) {
-      dataStoreInitPromise = initDataStore();
-    }
-    await dataStoreInitPromise;
+    await initDataStore();
     next();
   } catch (err) {
-    dataStoreInitPromise = null;
-    next(err);
+    console.error('[ASCEND db] Initialization error:', err instanceof Error ? err.message : err);
+    res.status(503).json({
+      error: 'Database is currently unavailable. Please try again in a moment.',
+    });
   }
 });
+
+app.use(attachOptionalAuth);
 
 const VALID_MEMORY_CATEGORIES: MemoryCategory[] = [
   'goal',
@@ -358,7 +364,8 @@ app.delete('/api/memories', requireAuth, async (req: AuthedRequest, res) => {
 // ============================================================================
 app.post(
   '/api/voice/stt',
-  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '15mb' }),
+  voiceRateLimit,
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '4mb' }),
   async (req, res) => {
     const sarvam = getSarvamConfig();
     if (!sarvam.configured) {
@@ -389,7 +396,7 @@ app.post(
   }
 );
 
-app.post('/api/voice/tts', async (req, res) => {
+app.post('/api/voice/tts', voiceRateLimit, async (req, res) => {
   const sarvam = getSarvamConfig();
   if (!sarvam.configured) {
     res.status(503).json({
@@ -434,9 +441,127 @@ app.post('/api/voice/tts', async (req, res) => {
 });
 
 // ============================================================================
-// Memory-aware Mentor Chat (SSE streaming)
+// Memory-aware Mentor Chat (SSE streaming) & Recent Chat History
 // ============================================================================
-app.post('/api/chat', async (req: AuthedRequest, res) => {
+function deriveChatTitle(messages: Array<{ role: string; content: string }>): string {
+  const firstUser = messages.find((m) => m.role === 'user' && m.content.trim());
+  if (!firstUser) return 'New chat';
+  const clean = firstUser.content.replace(/\s+/g, ' ').trim();
+  return clean.length > 60 ? `${clean.slice(0, 57)}…` : clean;
+}
+
+app.get('/api/chats', requireAuth, async (req: AuthedRequest, res) => {
+  const chats = await getDataStore().listConversations(req.userId!);
+  res.json({ chats });
+});
+
+app.get('/api/chats/:id', requireAuth, async (req: AuthedRequest, res) => {
+  const chat = await getDataStore().getConversation(req.userId!, String(req.params.id));
+  if (!chat) {
+    res.status(404).json({ error: 'Chat not found.' });
+    return;
+  }
+  res.json({ chat });
+});
+
+app.put('/api/chats/:id', requireAuth, async (req: AuthedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id || id.length > 100) {
+    res.status(400).json({ error: 'Invalid chat ID.' });
+    return;
+  }
+
+  const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  // Store text-only messages (never audio or photos)
+  const messages = rawMessages
+    .filter(
+      (m: { role?: unknown; content?: unknown }) =>
+        (m?.role === 'user' || m?.role === 'assistant') &&
+        typeof m?.content === 'string' &&
+        m.content.trim().length > 0
+    )
+    .slice(-100)
+    .map(
+      (m: {
+        id?: unknown;
+        role: 'user' | 'assistant';
+        content: string;
+        language?: unknown;
+        timestamp?: unknown;
+        createdAt?: unknown;
+      }) => {
+        const ts =
+          typeof m.createdAt === 'string'
+            ? m.createdAt
+            : typeof m.timestamp === 'number' && Number.isFinite(m.timestamp)
+              ? new Date(m.timestamp).toISOString()
+              : new Date().toISOString();
+        return {
+          id:
+            typeof m.id === 'string' && m.id.trim()
+              ? m.id.trim().slice(0, 100)
+              : crypto.randomUUID(),
+          role: m.role,
+          content: m.content.slice(0, 8000),
+          language: typeof m.language === 'string' ? m.language.slice(0, 16) : undefined,
+          createdAt: ts,
+        };
+      }
+    );
+
+  if (messages.length === 0) {
+    res.status(400).json({ error: 'At least one message is required.' });
+    return;
+  }
+
+  const store = getDataStore();
+  const existing = await store.getConversation(req.userId!, id);
+  const now = new Date().toISOString();
+  const title = deriveChatTitle(messages);
+
+  try {
+    const saved = await store.saveConversation({
+      id,
+      userId: req.userId!,
+      title,
+      messages,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    });
+    res.json({
+      chat: {
+        id: saved.id,
+        userId: saved.userId,
+        title: saved.title,
+        messageCount: saved.messages.length,
+        createdAt: saved.createdAt,
+        updatedAt: saved.updatedAt,
+      },
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'Forbidden conversation access') {
+      res.status(403).json({ error: 'You do not have access to this chat.' });
+      return;
+    }
+    throw err;
+  }
+});
+
+app.delete('/api/chats/:id', requireAuth, async (req: AuthedRequest, res) => {
+  const deleted = await getDataStore().deleteConversation(req.userId!, String(req.params.id));
+  if (!deleted) {
+    res.status(404).json({ error: 'Chat not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.delete('/api/chats', requireAuth, async (req: AuthedRequest, res) => {
+  const removed = await getDataStore().clearConversations(req.userId!);
+  res.json({ ok: true, removed });
+});
+
+app.post('/api/chat', aiRateLimit, async (req: AuthedRequest, res) => {
   const { messages, language = 'en', image } = req.body as {
     image?: string;
     messages?: LLMMessage[];
@@ -534,7 +659,8 @@ app.post('/api/chat', async (req: AuthedRequest, res) => {
 // ============================================================================
 // Mock Interview & Rubric Report routes (Stage 4)
 // ============================================================================
-app.post('/api/interview/question', async (req, res) => {
+app.use('/api/interview', interviewRateLimit, interviewRoutes);
+app.post('/api/interview/question', interviewRateLimit, async (req, res) => {
   const provider = getLLMProvider();
   if (!provider.isConfigured()) {
     res.status(503).json({
@@ -583,7 +709,7 @@ app.post('/api/interview/question', async (req, res) => {
   }
 });
 
-app.post('/api/interview/report', async (req: AuthedRequest, res) => {
+app.post('/api/interview/report', interviewRateLimit, async (req: AuthedRequest, res) => {
   const provider = getLLMProvider();
   if (!provider.isConfigured()) {
     res.status(503).json({
@@ -806,17 +932,23 @@ app.get('/api/roadmap', async (req: AuthedRequest, res) => {
   });
 });
 
-if (!process.env.VERCEL) {
-  initDataStore().then((store) => {
-    app.listen(PORT, () => {
-      const provider = getLLMProvider();
-      const sarvam = getSarvamConfig();
-      console.log(
-        `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
-        }`
-      );
-    });
-  });
-}
-
+export { app };
 export default app;
+
+if (!process.env.VERCEL) {
+  initDataStore()
+    .then((store) => {
+      app.listen(PORT, () => {
+        const provider = getLLMProvider();
+        const sarvam = getSarvamConfig();
+        console.log(
+          `[ASCEND server] http://localhost:${PORT} | DB: ${store.mode} | LLM: ${provider.name} (${provider.model}, configured=${provider.isConfigured()}) | Voice: ${sarvam.configured ? `sarvam (${sarvam.sttModel} / ${sarvam.ttsModel})` : 'browser fallback'
+          }`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('[ASCEND server] Startup failed:', err instanceof Error ? err.message : err);
+      process.exit(1);
+    });
+}

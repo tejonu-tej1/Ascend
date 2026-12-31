@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Menu } from 'lucide-react';
 import { AuthUser, NavRoute, SphereState, SupportedLanguage } from './types';
+import {
+  applyAppearance,
+  AscendSettings,
+  DEFAULT_SETTINGS,
+  getChatStorageKey,
+  getSettingsStorageKey,
+  getTtsPaceKey,
+  getTtsSpeakerKey,
+  loadSettings,
+  saveSettings,
+} from './lib/settings';
 import { StarfieldBackground } from './components/StarfieldBackground';
 import { Sidebar } from './components/Sidebar';
 import { HomeView } from './components/HomeView';
@@ -18,13 +29,97 @@ import { AscendLogo } from './components/AscendLogo';
 export const App: React.FC = () => {
   const [activeRoute, setActiveRoute] = useState<NavRoute>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [language, setLanguage] = useState<SupportedLanguage>('en');
+  const [settings, setSettings] = useState<AscendSettings>(() => loadSettings(null));
+  const [settingsScope, setSettingsScope] = useState<string>('guest');
+  const [language, setLanguage] = useState<SupportedLanguage>(() => loadSettings(null).language);
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
   const [autoStartVoice, setAutoStartVoice] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardRefresh, setDashboardRefresh] = useState(0);
+  const [chatResetToken, setChatResetToken] = useState(0);
+  const activeUserId = user?.id ?? null;
+
+  // Reload per-user settings whenever the signed-in account changes (login/logout/switch)
+  useEffect(() => {
+    const scopeKey = activeUserId ?? 'guest';
+    const scoped = loadSettings(activeUserId);
+    setSettings(scoped);
+    setSettingsScope(scopeKey);
+    setLanguage(scoped.language);
+    applyAppearance(scoped.appearance);
+  }, [activeUserId]);
+
+  // Apply appearance immediately, persist to the active user's scope, & watch system theme
+  useEffect(() => {
+    const scopeKey = activeUserId ?? 'guest';
+    if (settingsScope !== scopeKey) return;
+    applyAppearance(settings.appearance);
+    saveSettings(settings, activeUserId);
+    if (settings.appearance.theme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const handler = () => applyAppearance(settings.appearance);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [settings, settingsScope, activeUserId]);
+
+  const handleUpdateSettings = useCallback(
+    (patch: {
+      profile?: Partial<AscendSettings['profile']>;
+      appearance?: Partial<AscendSettings['appearance']>;
+      language?: AscendSettings['language'];
+      voice?: Partial<AscendSettings['voice']>;
+      interview?: Partial<AscendSettings['interview']>;
+    }) => {
+      setSettings((prev) => ({
+        profile: { ...prev.profile, ...patch.profile },
+        appearance: { ...prev.appearance, ...patch.appearance },
+        language: patch.language ?? prev.language,
+        voice: { ...prev.voice, ...patch.voice },
+        interview: { ...prev.interview, ...patch.interview },
+      }));
+      if (patch.language) {
+        setLanguage(patch.language);
+      }
+    },
+    []
+  );
+
+  const handleLanguageChange = useCallback((nextLang: SupportedLanguage) => {
+    setLanguage(nextLang);
+    if (nextLang === 'en' || nextLang === 'te') {
+      setSettings((prev) => ({ ...prev, language: nextLang }));
+    }
+  }, []);
+
+  const handleClearChatHistory = useCallback(() => {
+    try {
+      window.localStorage.removeItem(getChatStorageKey(activeUserId));
+      window.localStorage.removeItem(`ascend_recent_chats:${activeUserId ?? 'guest'}`);
+    } catch {
+      // ignore storage errors
+    }
+    if (activeUserId) {
+      void fetch('/api/chats', { method: 'DELETE' }).catch(() => {
+        // Best-effort clear; UI resets immediately
+      });
+    }
+    setChatResetToken((n) => n + 1);
+  }, [activeUserId]);
+
+  const handleResetSettings = useCallback(() => {
+    try {
+      window.localStorage.removeItem(getSettingsStorageKey(activeUserId));
+      window.localStorage.removeItem(getTtsPaceKey(activeUserId));
+      window.localStorage.removeItem(getTtsSpeakerKey(activeUserId));
+    } catch {
+      // ignore storage errors
+    }
+    setSettings(DEFAULT_SETTINGS);
+    setLanguage(DEFAULT_SETTINGS.language);
+    applyAppearance(DEFAULT_SETTINGS.appearance);
+  }, [activeUserId]);
 
   // Hydrate current session on load
   useEffect(() => {
@@ -59,7 +154,7 @@ export const App: React.FC = () => {
         return (
           <HomeView
             language={language}
-            onLanguageChange={setLanguage}
+            onLanguageChange={handleLanguageChange}
             onNavigate={setActiveRoute}
             onStartPrompt={handleStartPrompt}
             sphereState={sphereState}
@@ -68,8 +163,15 @@ export const App: React.FC = () => {
       case 'voice':
         return (
           <VoiceMentorView
+            key={activeUserId ?? 'guest'}
+            userId={activeUserId}
             language={language}
-            onLanguageChange={setLanguage}
+            onLanguageChange={handleLanguageChange}
+            voiceEnabled={settings.voice.enabled}
+            voiceVolume={settings.voice.volume}
+            voiceSpeed={settings.voice.speed}
+            onVoiceSpeedChange={(speed) => handleUpdateSettings({ voice: { speed } })}
+            chatResetToken={chatResetToken}
             initialPrompt={pendingPrompt}
             autoStartVoice={autoStartVoice}
             onConsumeInitialPrompt={() => {
@@ -88,12 +190,27 @@ export const App: React.FC = () => {
           />
         );
       case 'settings':
-        return <SettingsView />;
+        return (
+          <SettingsView
+            userId={activeUserId}
+            settings={settings}
+            onUpdate={handleUpdateSettings}
+            onClearChatHistory={handleClearChatHistory}
+            onResetSettings={handleResetSettings}
+          />
+        );
       case 'interview':
         return (
           <MockInterviewView
+            key={activeUserId ?? 'guest'}
             user={user}
-            language={language}
+            language={settings.interview.language}
+            defaultRole={settings.interview.defaultRole}
+            defaultTotalQuestions={settings.interview.totalQuestions}
+            voiceEnabledSetting={settings.voice.enabled}
+            voiceVolume={settings.voice.volume}
+            voiceSpeed={settings.voice.speed}
+            liveCaptionsEnabled={settings.interview.liveCaptions}
             onViewReports={() => {
               setDashboardRefresh((n) => n + 1);
               setActiveRoute('reports');
@@ -139,7 +256,7 @@ export const App: React.FC = () => {
             onClick={() => setActiveRoute('home')}
             className="focus:outline-none"
           >
-            <AscendLogo size={26} />
+            <AscendLogo size={32} />
           </button>
           <button
             type="button"
@@ -159,6 +276,9 @@ export const App: React.FC = () => {
             mobileOpen={mobileMenuOpen}
             onCloseMobile={() => setMobileMenuOpen(false)}
             user={user}
+            displayName={settings.profile.displayName}
+            avatarId={settings.profile.avatar}
+            avatarPhotoUrl={settings.profile.photoUrl}
             onSignInClick={() => setAuthModalOpen(true)}
             onLogout={() => void handleLogout()}
           />
