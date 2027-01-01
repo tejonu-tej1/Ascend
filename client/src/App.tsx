@@ -39,6 +39,7 @@ export const App: React.FC = () => {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [dashboardRefresh, setDashboardRefresh] = useState(0);
   const [chatResetToken, setChatResetToken] = useState(0);
+  const [backendOffline, setBackendOffline] = useState(false);
   const activeUserId = user?.id ?? null;
 
   // Reload per-user settings whenever the signed-in account changes (login/logout/switch)
@@ -121,15 +122,18 @@ export const App: React.FC = () => {
     applyAppearance(DEFAULT_SETTINGS.appearance);
   }, [activeUserId]);
 
-  // Hydrate current session on load
+  // Hydrate current session on load and surface a clear banner if backend is unreachable
   useEffect(() => {
     fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        setBackendOffline(false);
+        return r.ok ? r.json() : null;
+      })
       .then((data) => {
         if (data?.user) setUser(data.user as AuthUser);
       })
       .catch(() => {
-        // Server not running yet
+        setBackendOffline(true);
       });
   }, []);
 
@@ -283,7 +287,32 @@ export const App: React.FC = () => {
             onLogout={() => void handleLogout()}
           />
 
-          <main className="flex min-w-0 flex-1 flex-col px-1 sm:px-2">{renderCenter()}</main>
+          <main className="flex min-w-0 flex-1 flex-col px-1 sm:px-2">
+            {backendOffline && (
+              <div
+                role="alert"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-[13px] text-amber-100"
+              >
+                <span>
+                  Cannot reach the backend server right now. Check that it is running and retry.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fetch('/api/health')
+                      .then((r) => {
+                        if (r.ok) setBackendOffline(false);
+                      })
+                      .catch(() => setBackendOffline(true));
+                  }}
+                  className="rounded-full border border-amber-300/40 px-3 py-1 text-[12px] font-medium hover:bg-amber-400/20"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {renderCenter()}
+          </main>
 
           {activeRoute === 'home' && (
             <RightPanel

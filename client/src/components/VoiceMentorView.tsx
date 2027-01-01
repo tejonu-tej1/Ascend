@@ -216,7 +216,11 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           setRecentChats(data.chats);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setErrorMsg('Cannot reach the backend server to load recent chats.');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -303,7 +307,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             setErrorMsg('Your session expired. Please sign in again to save chats to your account.');
             return null;
           }
-          return r.ok ? r.json() : null;
+          if (!r.ok) {
+            const errBody = (await r.json().catch(() => ({}))) as { error?: string };
+            setErrorMsg(errBody.error || 'Could not save chat to the server.');
+            return null;
+          }
+          return r.json();
         })
         .then((data: { chat?: RecentChatSummary } | null) => {
           if (!data?.chat) return;
@@ -312,7 +321,9 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             ...prev.filter((c) => c.id !== data.chat!.id),
           ]);
         })
-        .catch(() => {});
+        .catch(() => {
+          setErrorMsg('Cannot reach the backend server. Your chat could not be saved.');
+        });
     }, 500);
 
     return () => window.clearTimeout(timer);
@@ -377,6 +388,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
         }))
       );
       setHistoryOpen(false);
+    } catch {
+      setErrorMsg('Cannot reach the backend server to open that chat.');
     } finally {
       if (chatGenerationRef.current === openGen) {
         setLoadingChatId(null);
@@ -409,16 +422,23 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       return;
     }
 
-    const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    if (!res.ok) return;
-    setRecentChats((prev) => prev.filter((c) => c.id !== chatId));
-    if (chatId === activeChatId) {
-      skipNextSaveRef.current = true;
-      setActiveChatId(makeChatId());
-      setMessages([welcomeMessage()]);
+    try {
+      const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        setErrorMsg('Could not delete that chat. Please try again.');
+        return;
+      }
+      setRecentChats((prev) => prev.filter((c) => c.id !== chatId));
+      if (chatId === activeChatId) {
+        skipNextSaveRef.current = true;
+        setActiveChatId(makeChatId());
+        setMessages([welcomeMessage()]);
+      }
+    } catch {
+      setErrorMsg('Cannot reach the backend server to delete that chat.');
     }
   };
   const [selectedVoice, setSelectedVoice] = useState<string>(() => {
