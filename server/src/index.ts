@@ -53,6 +53,28 @@ const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 
+// Wrap all Express async route handlers so rejected promises go to the error middleware
+// instead of crashing the server (Express 4 does not catch async rejections automatically).
+for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+  const original = app[method].bind(app);
+  app[method] = ((pathOrHandler: unknown, ...handlers: unknown[]) => {
+    const wrapped = handlers.map((h) => {
+      if (typeof h !== 'function' || h.length === 4) return h;
+      return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+        try {
+          const result = (h as (...args: unknown[]) => unknown)(req, res, next);
+          if (result && typeof (result as Promise<unknown>).catch === 'function') {
+            (result as Promise<unknown>).catch(next);
+          }
+        } catch (err) {
+          next(err);
+        }
+      };
+    });
+    return (original as (...args: unknown[]) => unknown)(pathOrHandler, ...wrapped);
+  }) as typeof app[typeof method];
+}
+
 app.use(
   cors({
     origin: CLIENT_ORIGIN,
@@ -515,11 +537,11 @@ app.put('/api/chats/:id', requireAuth, async (req: AuthedRequest, res) => {
   }
 
   const store = getDataStore();
-  const existing = await store.getConversation(req.userId!, id);
-  const now = new Date().toISOString();
-  const title = deriveChatTitle(messages);
-
   try {
+    const existing = await store.getConversation(req.userId!, id);
+    const now = new Date().toISOString();
+    const title = deriveChatTitle(messages);
+
     const saved = await store.saveConversation({
       id,
       userId: req.userId!,
@@ -543,7 +565,8 @@ app.put('/api/chats/:id', requireAuth, async (req: AuthedRequest, res) => {
       res.status(403).json({ error: 'You do not have access to this chat.' });
       return;
     }
-    throw err;
+    console.error('[chats] saveConversation failed:', err);
+    res.status(500).json({ error: 'Could not save chat. Please try again.' });
   }
 });
 
@@ -930,6 +953,22 @@ app.get('/api/roadmap', async (req: AuthedRequest, res) => {
     hasRealData: dashboard.hasRealData,
     milestones,
   });
+});
+
+// Global Express error handler — logs real error and returns JSON instead of crashing
+app.use(
+  (err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error(`[ASCEND api] ${req.method} ${req.originalUrl} failed:`, err);
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    res.status(500).json({ error: 'Something went wrong on the server. Please try again.' });
+  }
+);
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[ASCEND server] Unhandled promise rejection:', reason);
 });
 
 export { app };

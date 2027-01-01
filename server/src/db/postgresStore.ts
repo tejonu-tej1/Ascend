@@ -449,7 +449,13 @@ export class PostgresStore implements DataStore {
         const m = convo.messages[i];
         await client.query(
           `INSERT INTO chat_messages (id, conversation_id, user_id, role, content, language, position, created_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (conversation_id, id) DO UPDATE SET
+             role = EXCLUDED.role,
+             content = EXCLUDED.content,
+             language = EXCLUDED.language,
+             position = EXCLUDED.position,
+             created_at = EXCLUDED.created_at`,
           [m.id, convo.id, convo.userId, m.role, m.content, m.language ?? null, i, m.createdAt]
         );
       }
