@@ -129,7 +129,8 @@ function buildMentorSystemPrompt(
     '- Ask only ONE thoughtful follow-up question at a time.',
     '- Admit uncertainty honestly. Never invent job openings, salaries, placement stats, or exam results.',
     '- Never judge confidence or personality from voice.',
-    '- Avoid markdown bullet lists or emojis during voice-first mentor replies so text-to-speech reads smoothly.',
+    '- Avoid markdown bullet lists or emojis during normal voice-first replies so text-to-speech reads smoothly.',
+    '- When the user asks for a program, code, script, query, algorithm, or implementation, ALWAYS provide complete, runnable code inside a fenced markdown code block with its language tag (for example ```python ... ```), followed by a short 1–3 sentence explanation outside the code block. Never merely describe code in words when asked to write it.',
     '',
     `Language instruction: ${langRule}`,
   ];
@@ -412,8 +413,14 @@ app.post(
       const result = await transcribeWithSarvam(audioBuffer, mimeType, language);
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Sarvam STT failed.';
-      res.status(502).json({ error: message });
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error('[voice/stt] Sarvam STT failed:', detail);
+      const isTooLong = /30\s*sec|duration|too long/i.test(detail);
+      res.status(isTooLong ? 400 : 502).json({
+        error: isTooLong
+          ? 'Recording is too long (max 30 seconds). Please try a shorter message.'
+          : 'Could not transcribe audio. Please try again.',
+      });
     }
   }
 );
@@ -457,8 +464,9 @@ app.post('/api/voice/tts', voiceRateLimit, async (req, res) => {
     res.send(wav);
   } catch (err) {
     if (abortController.signal.aborted) return;
-    const message = err instanceof Error ? err.message : 'Sarvam TTS failed.';
-    res.status(502).json({ error: message });
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error('[voice/tts] Sarvam TTS failed:', detail);
+    res.status(502).json({ error: 'Could not generate speech. Please try again.' });
   }
 });
 
@@ -642,10 +650,17 @@ app.post('/api/chat', aiRateLimit, async (req: AuthedRequest, res) => {
   });
 
   try {
+    const latestUserText =
+      [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    const wantsCode =
+      /\b(code|program|script|function|class|snippet|algorithm|query|sql|html|css|python|java|javascript|typescript|c\+\+|react|node|api|write|implement|example|debug|fix)\b/i.test(
+        latestUserText
+      );
     const stream = provider.streamChat({
       systemPrompt: buildMentorSystemPrompt(language, contextBlock || undefined),
       messages: messages.slice(-20),
       image,
+      maxOutputTokens: wantsCode ? 2048 : 512,
       signal: abortController.signal,
     });
 

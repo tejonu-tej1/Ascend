@@ -14,6 +14,8 @@ import {
   Plus,
   Trash2,
   X,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { CameraPanel } from './CameraPanel';
 import {
@@ -110,6 +112,24 @@ type SpeechRecognitionCtor = new () => {
 
 const SILENCE_MS = 1200;
 const MAX_SILENT_TRIES = 3;
+const MAX_RECORD_SECONDS = 28;
+
+function formatElapsed(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${String(rem).padStart(2, '0')}`;
+}
+
+function friendlySttError(raw: string): string {
+  if (/30\s*sec|duration|too long/i.test(raw)) {
+    return 'Recording is too long (max 30 seconds). Please try a shorter message.';
+  }
+  if (/^\s*\{|Sarvam STT error/i.test(raw)) {
+    return 'Could not transcribe audio. Please try again.';
+  }
+  return raw || 'Could not transcribe audio. Please try again.';
+}
 
 const getSpeechRecognitionCtor = (): SpeechRecognitionCtor | null => {
   const win = window as unknown as {
@@ -133,6 +153,113 @@ function extractCompleteSentences(buffer: string): { sentences: string[]; remain
   }
   return { sentences, remainder: remaining };
 }
+
+type MessageBlock =
+  | { type: 'text'; content: string }
+  | { type: 'code'; lang: string; content: string };
+
+/** Safely splits a message into plain text and fenced code blocks without HTML injection */
+function parseMessageBlocks(content: string): MessageBlock[] {
+  const blocks: MessageBlock[] = [];
+  const fenceRegex = /```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n?([\s\S]*?)(```|$)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = fenceRegex.exec(content)) !== null) {
+    if (match.index > lastIndex) {
+      const textPart = content.slice(lastIndex, match.index);
+      if (textPart.trim()) {
+        blocks.push({ type: 'text', content: textPart });
+      }
+    }
+    blocks.push({
+      type: 'code',
+      lang: (match[1] || 'code').trim(),
+      content: match[2].replace(/\n$/, ''),
+    });
+    lastIndex = fenceRegex.lastIndex;
+  }
+
+  if (lastIndex < content.length) {
+    const rest = content.slice(lastIndex);
+    if (rest.trim()) {
+      blocks.push({ type: 'text', content: rest });
+    }
+  }
+
+  return blocks.length > 0 ? blocks : [{ type: 'text', content }];
+}
+
+/** Strips fenced code blocks for TTS so code is never read aloud */
+function stripCodeForSpeech(content: string): string {
+  const hasCodeBlock = /```/.test(content);
+  const withoutCode = content
+    .replace(/```[\s\S]*?(```|$)/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!hasCodeBlock) return withoutCode;
+  return withoutCode ? `${withoutCode} The code is on your screen.` : 'The code is on your screen.';
+}
+
+const CodeBlockCard: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard API may be unavailable
+    }
+  };
+
+  return (
+    <div className="my-2 overflow-hidden rounded-xl border border-white/15 bg-[#0c0d1c]/90">
+      <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11.5px] text-[#b9c0de]">
+        <span className="font-mono uppercase tracking-wide">{lang || 'code'}</span>
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[#dce0f5] transition hover:bg-white/10"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-300" />
+              <span className="text-emerald-300">Copied</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 font-mono text-[12.5px] leading-relaxed text-[#e8ebfb]">
+        <code className="whitespace-pre">{code}</code>
+      </pre>
+    </div>
+  );
+};
+
+const MessageContent: React.FC<{ content: string }> = ({ content }) => {
+  const blocks = parseMessageBlocks(content);
+  return (
+    <div className="space-y-1.5">
+      {blocks.map((block, i) =>
+        block.type === 'code' ? (
+          <CodeBlockCard key={i} lang={block.lang} code={block.content} />
+        ) : (
+          <p key={i} className="whitespace-pre-wrap break-words">
+            {block.content.trim()}
+          </p>
+        )
+      )}
+    </div>
+  );
+};
 
 export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   userId = null,
@@ -241,6 +368,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const [sphereState, setSphereState] = useState<SphereState>('idle');
   const [audioLevel, setAudioLevel] = useState(0);
   const [liveCaption, setLiveCaption] = useState('');
+  const [recordingSeconds, setRecordingSeconds] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [handsFreeActive, setHandsFreeActive] = useState(false);
@@ -520,6 +648,8 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
   const speakTimerRef = useRef<number>(0);
   const silenceTimerRef = useRef<number>(0);
   const restartListenTimerRef = useRef<number>(0);
+  const recordIntervalRef = useRef<number>(0);
+  const maxRecordTimerRef = useRef<number>(0);
   const handsFreeRef = useRef(false);
   const silentTriesRef = useRef(0);
   const startListeningRef = useRef<() => void>(() => {});
@@ -564,6 +694,10 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
     analyserRafRef.current = 0;
     if (listeningPulseRef.current) window.clearInterval(listeningPulseRef.current);
     listeningPulseRef.current = 0;
+    if (recordIntervalRef.current) window.clearInterval(recordIntervalRef.current);
+    recordIntervalRef.current = 0;
+    if (maxRecordTimerRef.current) window.clearTimeout(maxRecordTimerRef.current);
+    maxRecordTimerRef.current = 0;
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
       micStreamRef.current = null;
@@ -572,6 +706,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
+    setRecordingSeconds(null);
     setAudioLevel(0);
   }, []);
 
@@ -917,6 +1052,58 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
 
       let fullReply = '';
       let sentenceBuffer = '';
+      let lastSpokenLength = 0;
+      let announcedCode = false;
+      let inCodeFence = false;
+      let fenceCarry = '';
+
+      const enqueueSpeakableChunk = (chunk: string) => {
+        if (voiceMode !== 'sarvam' || isMuted || !voiceEnabled) return;
+        const combined = fenceCarry + chunk;
+        fenceCarry = '';
+        let idx = 0;
+
+        while (idx < combined.length) {
+          const fencePos = combined.indexOf('```', idx);
+          if (fencePos === -1) {
+            // Keep trailing 1–2 backticks in case a fence spans across chunks
+            const tailTicks = combined.match(/`{1,2}$/)?.[0] ?? '';
+            const safeSlice = combined.slice(idx, combined.length - tailTicks.length);
+            fenceCarry = tailTicks;
+            if (!inCodeFence && safeSlice) {
+              sentenceBuffer += safeSlice.replace(/`([^`]*)`/g, '$1');
+              const { sentences, remainder } = extractCompleteSentences(sentenceBuffer);
+              sentenceBuffer = remainder;
+              for (const s of sentences) {
+                queueSarvamTTS(s, ttsController);
+              }
+            }
+            break;
+          }
+
+          const before = combined.slice(idx, fencePos);
+          if (!inCodeFence && before) {
+            sentenceBuffer += before.replace(/`([^`]*)`/g, '$1');
+            const { sentences, remainder } = extractCompleteSentences(sentenceBuffer);
+            sentenceBuffer = remainder;
+            for (const s of sentences) {
+              queueSarvamTTS(s, ttsController);
+            }
+          }
+
+          inCodeFence = !inCodeFence;
+          if (inCodeFence && !announcedCode) {
+            announcedCode = true;
+            if (sentenceBuffer.trim()) {
+              queueSarvamTTS(sentenceBuffer.trim(), ttsController);
+              sentenceBuffer = '';
+            }
+            queueSarvamTTS('The code is on your screen.', ttsController);
+          }
+          idx = fencePos + 3;
+        }
+        lastSpokenLength = fullReply.length;
+      };
 
       try {
         const res = await fetch('/api/chat', {
@@ -953,19 +1140,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           if (payload.error) throw new Error(payload.error);
           if (payload.token) {
             fullReply += payload.token;
-            sentenceBuffer += payload.token;
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: fullReply } : m))
             );
 
-            // Stream each complete sentence straight into Sarvam TTS for low latency!
-            if (voiceMode === 'sarvam' && !isMuted && voiceEnabled) {
-              const { sentences, remainder } = extractCompleteSentences(sentenceBuffer);
-              sentenceBuffer = remainder;
-              for (const s of sentences) {
-                queueSarvamTTS(s, ttsController);
-              }
-            }
+            // Stream only non-code sentences straight into Sarvam TTS for low latency!
+            enqueueSpeakableChunk(payload.token);
           }
         };
 
@@ -994,9 +1174,12 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
           );
         }
 
-        if (voiceMode === 'sarvam' && !isMuted) {
-          const tail = sentenceBuffer.trim();
-          if (tail) {
+        if (voiceMode === 'sarvam' && !isMuted && voiceEnabled) {
+          if (!inCodeFence && fenceCarry && lastSpokenLength === fullReply.length) {
+            sentenceBuffer += fenceCarry;
+          }
+          const tail = stripCodeForSpeech(sentenceBuffer);
+          if (tail && !(announcedCode && tail === 'The code is on your screen.')) {
             queueSarvamTTS(tail, ttsController);
           } else if (ttsQueueCountRef.current === 0) {
             if (handsFreeRef.current) {
@@ -1006,7 +1189,7 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             }
           }
         } else {
-          speakBrowserFallback(fullReply);
+          speakBrowserFallback(stripCodeForSpeech(fullReply));
         }
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -1120,14 +1303,28 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
       } catch (err) {
         handsFreeRef.current = false;
         setHandsFreeActive(false);
-        const msg = err instanceof Error ? err.message : 'Sarvam STT error.';
-        setErrorMsg(msg);
+        const msg = err instanceof Error ? err.message : 'Could not transcribe audio.';
+        setErrorMsg(friendlySttError(msg));
         setLiveCaption('');
         updateSphere('error');
       }
     };
 
     recorder.start(250);
+    setRecordingSeconds(0);
+    const startedAt = Date.now();
+    recordIntervalRef.current = window.setInterval(() => {
+      const elapsed = Math.min(MAX_RECORD_SECONDS, Math.floor((Date.now() - startedAt) / 1000));
+      setRecordingSeconds(elapsed);
+    }, 250);
+    // Sarvam STT rejects audio > 30s — auto-stop at 28s and send what was recorded
+    maxRecordTimerRef.current = window.setTimeout(() => {
+      maxRecordTimerRef.current = 0;
+      if (recorder.state === 'recording') {
+        setLiveCaption('Reached 28s limit — sending recording…');
+        recorder.stop();
+      }
+    }, MAX_RECORD_SECONDS * 1000);
 
     // Real-time mic amplitude meter + automatic end-of-speech (VAD)
     const ctx = new AudioContext();
@@ -1508,6 +1705,16 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
             <Square className="h-3.5 w-3.5 fill-current" />
             <span>Stop</span>
           </button>
+
+          {recordingSeconds !== null && (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 font-mono text-[12px] text-rose-200"
+              aria-live="polite"
+            >
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+              {formatElapsed(recordingSeconds)} / {formatElapsed(MAX_RECORD_SECONDS)}
+            </span>
+          )}
         </div>
         <CameraPanel captureRef={captureRef} />
       </div>
@@ -1609,13 +1816,17 @@ export const VoiceMentorView: React.FC<VoiceMentorViewProps> = ({
               className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
             >
               <div
-                className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed ${
+                className={`max-w-[90%] rounded-2xl px-4 py-2.5 text-[14px] leading-relaxed ${
                   m.role === 'user'
                     ? 'bg-gradient-to-r from-violet-600/75 to-indigo-500/70 text-white'
                     : 'border border-white/[0.09] bg-white/[0.055] text-[#e8ebfb]'
                 }`}
               >
-                {m.content || <span className="text-ascend-muted">Thinking…</span>}
+                {m.content ? (
+                  <MessageContent content={m.content} />
+                ) : (
+                  <span className="text-ascend-muted">Thinking…</span>
+                )}
               </div>
             </div>
           ))}
